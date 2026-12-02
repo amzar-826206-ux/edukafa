@@ -4,10 +4,10 @@
   "start_url": "/edukafa/index.html",
   "display": "standalone",
   "background_color": "#ffffff",
-  "theme_color": "#16a34a",
+  "theme_color": "#a78bfa",
   "icons": [
     {
-      "src": "icon.jpg",
+      "src": "icon1.jpg",
       "sizes": "512x512",
       "type": "image/jpeg"
     }
