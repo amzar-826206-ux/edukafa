@@ -3,7 +3,7 @@
   "short_name": "EduKAFA",
   "start_url": "/edukafa/index.html",
   "display": "standalone",
-  "background_color": "#b6a6e2",
+  "background_color": "#c2b6e8",
   "theme_color": "#b6a6e2",
   "icons": [
     {
