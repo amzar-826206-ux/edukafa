@@ -1,7 +1,5 @@
 <!DOCTYPE html>
 <html lang="ms">
-<link rel="manifest" href="manifest.json">
-<link rel="apple-touch-icon" href="icon1.jpg">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
@@ -10,6 +8,7 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="EduKAFA">
+    <link rel="manifest" href="manifest.json">
     <title>EduKAFA — Pembelajaran Interaktif Kelas KAFA (Tahun 1–5)</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -158,7 +157,7 @@
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
         import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getFirestore, doc, getDoc, getDocs, setDoc, deleteDoc, collection, query, where, limit, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
         function parseFirebaseConfigInput(raw) {
             if (!raw) return null;
@@ -196,6 +195,7 @@
             db: null,
             appId: "edukafa-sekolah",
             unsub: null,
+            leaderboardCache: {},
 
             async connect(rawConfig) {
                 const cfg = parseFirebaseConfigInput(rawConfig);
@@ -213,16 +213,6 @@
                         if (typeof window.render === "function") {
                             window.render();
                         }
-
-                        if (this.unsub) this.unsub();
-                        const colRef = collection(db, "artifacts", this.appId, "public", "data", "student_codes");
-                        this.unsub = onSnapshot(colRef, (snap) => {
-                            const list = [];
-                            snap.forEach((d) => list.push(d.data()));
-                            if (typeof window.__syncRosterFromCloud === "function") {
-                                window.__syncRosterFromCloud(list);
-                            }
-                        });
                         return true;
                     } catch (err) {
                         this.ready = false;
@@ -231,6 +221,64 @@
                 })();
                 this.connectPromise = task;
                 return task;
+            },
+
+            startRosterListener() {
+                if (!this.ready || !this.db || this.unsub) return;
+                const colRef = collection(this.db, "artifacts", this.appId, "public", "data", "student_codes");
+                this.unsub = onSnapshot(colRef, (snap) => {
+                    const list = [];
+                    snap.forEach((d) => list.push(d.data()));
+                    if (typeof window.__syncRosterFromCloud === "function") {
+                        window.__syncRosterFromCloud(list);
+                    }
+                }, () => {});
+            },
+
+            stopRosterListener() {
+                if (this.unsub) {
+                    try { this.unsub(); } catch (e) {}
+                    this.unsub = null;
+                }
+            },
+
+            async fetchYearLeaderboard(yearNum) {
+                if (this.connectPromise) {
+                    await this.connectPromise.catch(() => {});
+                }
+                if (!this.ready || !this.db) return null;
+                const yr = Number(yearNum) || 3;
+                const cached = this.leaderboardCache[yr];
+                if (cached && (Date.now() - cached.ts < 5 * 60 * 1000)) {
+                    return cached.list;
+                }
+                try {
+                    const colRef = collection(this.db, "artifacts", this.appId, "public", "data", "student_codes");
+                    const q = query(colRef, where("year", "==", yr), limit(50));
+                    const snap = await getDocs(q);
+                    const list = [];
+                    snap.forEach((d) => {
+                        const data = d.data();
+                        if (data && data.code) {
+                            list.push({
+                                code: data.code,
+                                studentName: data.studentName || "",
+                                callName: data.callName || "",
+                                year: Number(data.year) || yr,
+                                className: data.className || "Firdaus",
+                                xp: Number(data.xp) || 0,
+                                completedCount: Number(data.completedCount) || 0
+                            });
+                        }
+                    });
+                    this.leaderboardCache[yr] = { ts: Date.now(), list };
+                    if (typeof window.__syncRosterFromCloud === "function" && list.length > 0) {
+                        window.__syncRosterFromCloud(list);
+                    }
+                    return list;
+                } catch (e) {
+                    return null;
+                }
             },
 
             async fetchStudentCode(code) {
@@ -333,6 +381,75 @@
             const DEMO_T3_NAME = "MUHAMMAD DANISH BIN AHMAD";
             const DEMO_T5_NAME = "NUR AISYAH BINTI ZAKARIA";
 
+            // Hash SHA-256 bagi PIN lalai supaya nombor PIN sebenar tidak terdedah dalam kod sumber awam
+            const DEFAULT_TEACHER_PIN_HASH = "edee29f882543b956620b26d0ee0e7e950399b1c4222f5de05e06425b4c995e9";
+            const DEFAULT_ADMIN_PIN_HASH = "888df25ae35772424a560c7152a1de794440e0ea5cfee62828333a456a506e05";
+
+            function sha256Hex(ascii) {
+                function rightRotate(value, amount) {
+                    return (value >>> amount) | (value << (32 - amount));
+                }
+                const mathPow = Math.pow;
+                const maxWord = mathPow(2, 32);
+                let result = "";
+                const words = [];
+                const asciiBitLength = ascii.length * 8;
+                const hash = [];
+                const k = [];
+                let primeCounter = 0;
+                const isComposite = {};
+                for (let candidate = 2; primeCounter < 64; candidate++) {
+                    if (!isComposite[candidate]) {
+                        for (let i = 0; i < 313; i += candidate) {
+                            isComposite[i] = candidate;
+                        }
+                        hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
+                        k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
+                    }
+                }
+                ascii += "\x80";
+                while (ascii.length % 64 - 56) ascii += "\x00";
+                for (let i = 0; i < ascii.length; i++) {
+                    const j = ascii.charCodeAt(i);
+                    words[i >> 2] |= j << ((3 - i) % 4) * 8;
+                }
+                words[words.length] = ((asciiBitLength / maxWord) | 0);
+                words[words.length] = (asciiBitLength);
+                for (let j = 0; j < words.length;) {
+                    const w = words.slice(j, j += 16);
+                    const oldHash = hash.slice(0);
+                    for (let i = 0; i < 64; i++) {
+                        const w15 = w[i - 15], w2 = w[i - 2];
+                        const a = hash[0], e = hash[4];
+                        const temp1 = hash[7]
+                            + (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25))
+                            + ((e & hash[5]) ^ ((~e) & hash[6]))
+                            + k[i]
+                            + (w[i] = (i < 16) ? w[i] : (
+                                w[i - 16]
+                                + (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3))
+                                + w[i - 7]
+                                + (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))
+                            ) | 0);
+                        const temp2 = (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22))
+                            + ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+                        hash.unshift((temp1 + temp2) | 0);
+                        hash.pop();
+                        hash[4] = (hash[4] + temp1) | 0;
+                    }
+                    for (let i = 0; i < 8; i++) {
+                        hash[i] = (hash[i] + oldHash[i]) | 0;
+                    }
+                }
+                for (let i = 0; i < 8; i++) {
+                    for (let j = 3; j + 1; j--) {
+                        const b = (hash[i] >> (j * 8)) & 255;
+                        result += ((b < 16) ? 0 : "") + b.toString(16);
+                    }
+                }
+                return result;
+            }
+
             // Palet 4 Bar Pastel Mengikut Gambar Rujukan
             const PASTEL_BAR_THEMES = [
                 { fill: "#6B5CE7", soft: "#ECE9FC", text: "#4C3EC7" },
@@ -352,8 +469,8 @@
 
                 settings: {
                     soundEnabled: true,
-                    teacherPin: "2222",
-                    adminPin: "9999"
+                    teacherPinHash: DEFAULT_TEACHER_PIN_HASH,
+                    adminPinHash: DEFAULT_ADMIN_PIN_HASH
                 },
 
                 accounts: [],
@@ -373,7 +490,7 @@
                 greetingMentorId: "ustaz-abu",
 
                 // Papan Pemuka Murid
-                homeFilterTab: "all", // 'all' | 'lessons' | 'score'
+                homeFilterTab: "all", // 'all' | 'lessons'
                 selectedSubjectName: "Akidah",
                 selectedChapterId: null,
 
@@ -444,15 +561,18 @@
                 newStudentName: "",
                 newStudentYear: 3,
                 newStudentClass: "Firdaus",
+                showBatchModal: false,
                 batchStudentNames: "",
                 batchStudentYear: 3,
                 batchStudentClass: "Firdaus",
-                showBatchModal: false,
                 copiedCodeToast: "",
 
-                // Sambungan Awan
+                // Sambungan Awan & Keselamatan PIN
                 cloudConfigInput: "",
-                cloudStatusMsg: ""
+                cloudStatusMsg: "",
+                newTeacherPinInput: "",
+                newAdminPinInput: "",
+                pinUpdateMsg: ""
             };
 
             // =================================================================
@@ -561,6 +681,18 @@
                     .replace(/>/g, "&gt;")
                     .replace(/"/g, "&quot;")
                     .replace(/'/g, "&#39;");
+            }
+
+            function escapeJsAttr(str) {
+                return String(str == null ? "" : str)
+                    .replace(/\\/g, "\\\\")
+                    .replace(/'/g, "\\'")
+                    .replace(/\r/g, "\\r")
+                    .replace(/\n/g, "\\n")
+                    .replace(/&/g, "&amp;")
+                    .replace(/"/g, "&quot;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;");
             }
 
             function formatMultilineHtml(text) {
@@ -737,31 +869,6 @@
                             <circle cx="32" cy="33" r="5" fill="#38BDF8" stroke="#FFFFFF" stroke-width="2"/>
                             <path d="M28 49 Q32 60 36 49 Z" fill="#F97316"/>
                         </g>
-                    </svg>
-                `;
-            }
-
-            function renderPuzzleCollaborationSvg() {
-                return `
-                    <svg viewBox="0 0 320 190" class="w-full h-40 mx-auto" aria-hidden="true">
-                        <rect width="320" height="190" rx="24" fill="#ECE8FA"/>
-                        <polygon points="160,12 182,62 246,44 202,90 255,126 192,130 185,178 148,136 96,164 114,112 66,86 126,74" fill="#DDD6F7"/>
-                        <rect x="88" y="88" width="44" height="38" rx="6" fill="#FFB866"/>
-                        <circle cx="132" cy="107" r="7" fill="#FFB866"/>
-                        <rect x="134" y="106" width="46" height="42" rx="6" fill="#FF6BA9"/>
-                        <rect x="138" y="64" width="38" height="34" rx="6" fill="#C8E86B"/>
-                        <rect x="74" y="148" width="46" height="34" rx="6" fill="#C8E86B"/>
-                        <rect x="122" y="148" width="48" height="34" rx="6" fill="#FFB866"/>
-                        <rect x="172" y="148" width="48" height="34" rx="6" fill="#6B5CE7"/>
-                        <circle cx="68" cy="84" r="11" fill="#F3C69F"/>
-                        <path d="M56 78 C58 66, 80 68, 78 84" fill="#18181B"/>
-                        <path d="M50 148 L56 98 L82 98 L88 148 Z" fill="#9D8DF1"/>
-                        <circle cx="164" cy="46" r="11" fill="#D99B72"/>
-                        <circle cx="164" cy="34" r="7" fill="#18181B"/>
-                        <path d="M148 106 L152 60 L178 60 L182 106 Z" fill="#818CF8"/>
-                        <circle cx="234" cy="104" r="11" fill="#F5CBA7"/>
-                        <path d="M222 98 C226 88, 246 90, 246 106" fill="#18181B"/>
-                        <path d="M212 166 L222 118 L248 118 L256 166 Z" fill="#6B5CE7"/>
                     </svg>
                 `;
             }
@@ -1409,10 +1516,26 @@
                     const raw = localStorage.getItem(STORAGE_KEY_SETTINGS);
                     if (raw) {
                         const parsed = JSON.parse(raw);
-                        return Object.assign({ soundEnabled: true, teacherPin: "2222", adminPin: "9999" }, parsed);
+                        if (parsed.teacherPin) {
+                            parsed.teacherPinHash = sha256Hex(String(parsed.teacherPin).trim());
+                            delete parsed.teacherPin;
+                        }
+                        if (parsed.adminPin) {
+                            parsed.adminPinHash = sha256Hex(String(parsed.adminPin).trim());
+                            delete parsed.adminPin;
+                        }
+                        return Object.assign({
+                            soundEnabled: true,
+                            teacherPinHash: DEFAULT_TEACHER_PIN_HASH,
+                            adminPinHash: DEFAULT_ADMIN_PIN_HASH
+                        }, parsed);
                     }
                 } catch (e) {}
-                return { soundEnabled: true, teacherPin: "2222", adminPin: "9999" };
+                return {
+                    soundEnabled: true,
+                    teacherPinHash: DEFAULT_TEACHER_PIN_HASH,
+                    adminPinHash: DEFAULT_ADMIN_PIN_HASH
+                };
             }
 
             function saveSettings() {
@@ -1607,8 +1730,13 @@
                     status: "activated",
                     activatedDeviceId: getCurrentDeviceId(),
                     activatedDeviceLabel: getDeviceLabel(),
+                    avatar: acc.avatar || getAutoStudentAvatar(acc.name),
+                    mentorId: acc.mentorId || null,
                     xp: acc.xp || 0,
-                    completedCount: (acc.completedChapters || []).length
+                    completedChapters: Array.isArray(acc.completedChapters) ? acc.completedChapters : [],
+                    wrongQuizzes: Array.isArray(acc.wrongQuizzes) ? acc.wrongQuizzes : [],
+                    completedCount: (acc.completedChapters || []).length,
+                    lastActiveDate: todayIsoDate()
                 };
                 if (idx >= 0) {
                     state.roster[idx] = Object.assign({}, state.roster[idx], updates);
@@ -1708,12 +1836,15 @@
                 const yearNum = verified.year;
                 const className = (rosterMatch && rosterMatch.className) || "Firdaus";
                 const callName = (rosterMatch && rosterMatch.callName) || extractStudentCallName(normName);
+                const cloudCompleted = (rosterMatch && Array.isArray(rosterMatch.completedChapters)) ? rosterMatch.completedChapters : [];
+                const cloudWrong = (rosterMatch && Array.isArray(rosterMatch.wrongQuizzes)) ? rosterMatch.wrongQuizzes : [];
+                const cloudMentor = (rosterMatch && rosterMatch.mentorId) || null;
 
                 let existing = state.accounts.find(a => a.studentCode === cleanCode);
                 let isFirstLogin = false;
 
                 if (!existing) {
-                    isFirstLogin = true;
+                    isFirstLogin = !cloudMentor;
                     existing = {
                         id: "acc-" + cleanCode,
                         studentCode: cleanCode,
@@ -1722,12 +1853,12 @@
                         avatar: getAutoStudentAvatar(normName),
                         year: yearNum,
                         className: className,
-                        mentorId: null,
+                        mentorId: cloudMentor,
                         xp: (rosterMatch && Number(rosterMatch.xp)) || 50,
                         streak: 1,
                         lastActiveDate: todayIsoDate(),
-                        completedChapters: [],
-                        wrongQuizzes: [],
+                        completedChapters: cloudCompleted,
+                        wrongQuizzes: cloudWrong,
                         dailyAmal: { date: todayIsoDate(), items: [] }
                     };
                     state.accounts.push(existing);
@@ -1737,6 +1868,16 @@
                     existing.year = yearNum;
                     existing.className = className;
                     existing.lastActiveDate = todayIsoDate();
+                    if (cloudCompleted.length > 0) {
+                        const mergedDone = new Set([...(existing.completedChapters || []), ...cloudCompleted]);
+                        existing.completedChapters = Array.from(mergedDone);
+                    }
+                    if (rosterMatch && Number(rosterMatch.xp) > Number(existing.xp || 0)) {
+                        existing.xp = Number(rosterMatch.xp);
+                    }
+                    if (!existing.mentorId && cloudMentor) {
+                        existing.mentorId = cloudMentor;
+                    }
                     if (!existing.mentorId) isFirstLogin = true;
                 }
 
@@ -1752,9 +1893,11 @@
                 const rawCode = state.loginCode;
                 const upperName = normalizeStudentName(rawName);
                 const cleanCode = String(rawCode || "").trim().toUpperCase().replace(/\s+/g, "");
+                const enteredPinHash = sha256Hex(String(rawCode || "").trim());
 
                 if (upperName === "GURU" || upperName === "USTAZ" || upperName === "USTAZAH") {
-                    if (String(rawCode || "").trim() !== String(state.settings.teacherPin || "2222")) {
+                    const expectedTeacherHash = state.settings.teacherPinHash || DEFAULT_TEACHER_PIN_HASH;
+                    if (enteredPinHash !== expectedTeacherHash) {
                         state.loginError = "PIN Guru tidak tepat.";
                         playSoundEffect("wrong");
                         render();
@@ -1763,6 +1906,7 @@
                     state.staffRole = "teacher";
                     state.staffReturnScreen = "login";
                     state.loginError = "";
+                    if (window.__edukafaCloud) window.__edukafaCloud.startRosterListener();
                     syncEditorFieldsFromChapter(state.editorChapterId);
                     state.screen = "teacher";
                     playSoundEffect("correct");
@@ -1771,7 +1915,8 @@
                 }
 
                 if (upperName === "ADMIN" || upperName === "PENTADBIR") {
-                    if (String(rawCode || "").trim() !== String(state.settings.adminPin || "9999")) {
+                    const expectedAdminHash = state.settings.adminPinHash || DEFAULT_ADMIN_PIN_HASH;
+                    if (enteredPinHash !== expectedAdminHash) {
                         state.loginError = "PIN Admin tidak tepat.";
                         playSoundEffect("wrong");
                         render();
@@ -1781,6 +1926,7 @@
                     state.staffReturnScreen = "login";
                     state.adminMainTab = "syllabus";
                     state.loginError = "";
+                    if (window.__edukafaCloud) window.__edukafaCloud.startRosterListener();
                     syncEditorFieldsFromChapter(state.editorChapterId);
                     state.screen = "admin";
                     playSoundEffect("correct");
@@ -1831,6 +1977,7 @@
                 state.loginName = "";
                 state.loginCode = "";
                 state.loginError = "";
+                if (window.__edukafaCloud) window.__edukafaCloud.stopRosterListener();
                 saveAccounts();
                 state.screen = "login";
                 render();
@@ -1901,6 +2048,7 @@
                 if (!acc) return;
                 acc.mentorId = state.selectedMentorPreview || "ustaz-abu";
                 saveAccounts();
+                syncActiveAccountToRoster();
                 state.greetingMentorId = acc.mentorId;
                 state.screen = "mentor-greet";
                 playSoundEffect("complete");
@@ -1937,6 +2085,11 @@
                     state.reviewSelectedOption = null;
                     state.reviewOrderingSelection = [];
                     state.reviewChecked = false;
+                } else if (screenName === "leaderboard") {
+                    const acc = getActiveAccount();
+                    if (acc && window.__edukafaCloud) {
+                        window.__edukafaCloud.fetchYearLeaderboard(acc.year);
+                    }
                 }
                 render();
             };
@@ -1955,15 +2108,6 @@
             window.openChapterStudy = function (chapterId) {
                 const ch = findChapterById(chapterId);
                 if (!ch) return;
-                const acc = getActiveAccount();
-                const sub = getSubjectObj(ch.year, ch.subject);
-                const chIdx = sub ? sub.chapters.findIndex(c => c.id === ch.id) : 0;
-
-                if (!isChapterUnlocked(acc, sub, chIdx)) {
-                    playSoundEffect("wrong");
-                    return;
-                }
-
                 state.selectedSubjectName = ch.subject;
                 state.selectedChapterId = ch.id;
                 state.studyPhase = "notes";
@@ -1985,6 +2129,22 @@
                 render();
             };
 
+            window.revealNextChatBubble = function () {
+                const ch = findChapterById(state.selectedChapterId);
+                if (!ch || !Array.isArray(ch.notes)) return;
+                if (state.revealedMessagesCount < ch.notes.length) {
+                    state.revealedMessagesCount += 1;
+                    render();
+                    const el = document.getElementById("chatScrollContainer");
+                    if (el) el.scrollTop = el.scrollHeight;
+                }
+            };
+
+            window.handleChatScreenTap = function (event) {
+                if (event && event.target && event.target.closest("button")) return;
+                window.revealNextChatBubble();
+            };
+
             window.setStudyPhase = function (phase) {
                 state.studyPhase = phase;
                 if (phase === "flashcards") {
@@ -1997,30 +2157,12 @@
                     state.matchingLeftSelected = null;
                     state.matchingPairs = [];
                     state.quizChecked = false;
+                    state.quizIsCorrect = false;
                     state.quizScore = 0;
                     state.quizEarnedXp = 0;
                     state.quizFinished = false;
                 }
                 render();
-            };
-
-            window.revealNextChatBubble = function () {
-                const ch = findChapterById(state.selectedChapterId);
-                if (!ch || !Array.isArray(ch.notes)) return;
-                if (state.revealedMessagesCount < ch.notes.length) {
-                    state.revealedMessagesCount += 1;
-                    playSoundEffect("tap");
-                    render();
-                    setTimeout(() => {
-                        const area = document.getElementById("chatScrollContainer");
-                        if (area) area.scrollTop = area.scrollHeight;
-                    }, 40);
-                }
-            };
-
-            window.handleChatScreenTap = function (e) {
-                if (e && e.target && e.target.closest("button, a, input, textarea")) return;
-                window.revealNextChatBubble();
             };
 
             window.flipFlashcard = function () {
@@ -2031,16 +2173,14 @@
 
             window.changeFlashcard = function (delta) {
                 const ch = findChapterById(state.selectedChapterId);
-                if (!ch || !ch.flashcards || ch.flashcards.length === 0) return;
-                const len = ch.flashcards.length;
-                state.cardIndex = (state.cardIndex + delta + len) % len;
+                const cards = (ch && ch.flashcards) || [];
+                if (cards.length === 0) return;
+                state.cardIndex = (state.cardIndex + delta + cards.length) % cards.length;
                 state.isCardFlipped = false;
+                playSoundEffect("flip");
                 render();
             };
 
-            // =================================================================
-            // KUIZ INTERAKTIF (MCQ 4 PILIHAN SENTUH TERUS, SUSUNAN & SUAI PADAN)
-            // =================================================================
             window.selectMcqOption = function (idx) {
                 if (state.quizChecked) return;
                 state.selectedOption = idx;
@@ -2050,31 +2190,26 @@
             window.toggleOrderingItem = function (itemText) {
                 if (state.quizChecked) return;
                 const pos = state.orderingSelection.indexOf(itemText);
-                if (pos >= 0) {
-                    state.orderingSelection.splice(pos, 1);
-                } else {
-                    state.orderingSelection.push(itemText);
-                }
+                if (pos >= 0) state.orderingSelection.splice(pos, 1);
+                else state.orderingSelection.push(itemText);
                 render();
             };
 
             window.selectMatchingLeft = function (leftText) {
                 if (state.quizChecked) return;
-                if (state.matchingPairs.some(p => p.left === leftText)) return;
-                state.matchingLeftSelected = state.matchingLeftSelected === leftText ? null : leftText;
+                if (state.matchingPairs.some(mp => mp.left === leftText)) return;
+                state.matchingLeftSelected = (state.matchingLeftSelected === leftText) ? null : leftText;
                 render();
             };
 
             window.selectMatchingRight = function (rightText) {
                 if (state.quizChecked || !state.matchingLeftSelected) return;
-                if (state.matchingPairs.some(p => p.right === rightText)) return;
-
                 const ch = findChapterById(state.selectedChapterId);
                 const q = ch && ch.quizzes[state.quizIndex];
                 if (!q || !Array.isArray(q.pairs)) return;
 
-                const validPair = q.pairs.find(p => p.left === state.matchingLeftSelected && p.right === rightText);
-                if (validPair) {
+                const expectedPair = q.pairs.find(p => p.left === state.matchingLeftSelected);
+                if (expectedPair && expectedPair.right === rightText) {
                     state.matchingPairs.push({ left: state.matchingLeftSelected, right: rightText });
                     state.matchingLeftSelected = null;
                     playSoundEffect("correct");
@@ -2093,15 +2228,15 @@
 
             window.checkQuizAnswer = function () {
                 const ch = findChapterById(state.selectedChapterId);
-                if (!ch) return;
+                if (!ch || !Array.isArray(ch.quizzes)) return;
                 const q = ch.quizzes[state.quizIndex];
                 if (!q || state.quizChecked) return;
 
                 let isCorrect = false;
                 if (q.type === "ordering") {
-                    const target = q.correctOrder || [];
+                    const target = q.correctOrder || q.items || [];
                     isCorrect = state.orderingSelection.length === target.length &&
-                        state.orderingSelection.every((val, i) => val === target[i]);
+                        state.orderingSelection.every((v, i) => v === target[i]);
                 } else {
                     isCorrect = Number(state.selectedOption) === Number(q.correctIndex);
                 }
@@ -2110,29 +2245,29 @@
                 state.quizIsCorrect = isCorrect;
 
                 if (isCorrect) {
+                    playSoundEffect("correct");
                     state.quizScore += 1;
                     state.quizEarnedXp += 15;
-                    playSoundEffect("correct");
                 } else {
                     playSoundEffect("wrong");
                     const acc = getActiveAccount();
                     if (acc && !state.staffRole) {
                         acc.wrongQuizzes = acc.wrongQuizzes || [];
-                        const exists = acc.wrongQuizzes.some(w => w.chapterId === ch.id && w.question === q.question);
-                        if (!exists) {
+                        const alreadySaved = acc.wrongQuizzes.some(wq => wq.question === q.question && wq.chapterId === ch.id);
+                        if (!alreadySaved) {
                             acc.wrongQuizzes.push({
-                                id: "wq-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
                                 chapterId: ch.id,
-                                subject: ch.subject,
                                 chapterTitle: ch.title,
-                                question: q.question,
+                                subject: ch.subject,
                                 type: q.type || "mcq",
-                                options: q.options || [],
-                                correctIndex: q.correctIndex || 0,
-                                correctOrder: q.correctOrder || [],
+                                question: q.question,
+                                options: q.options ? q.options.slice() : [],
+                                correctIndex: q.correctIndex,
+                                correctOrder: q.correctOrder ? q.correctOrder.slice() : [],
                                 explanation: q.explanation || ""
                             });
                             saveAccounts();
+                            syncActiveAccountToRoster();
                         }
                     }
                 }
@@ -2181,7 +2316,7 @@
             };
 
             // =================================================================
-            // ULANG KAJI & MUTABA'AH AMAL HARIAN
+            // ULANG KAJI KESILAPAN & CARTA XP
             // =================================================================
             window.selectReviewMcqOption = function (idx) {
                 if (state.reviewChecked) return;
@@ -2233,6 +2368,7 @@
                 if (state.reviewIsCorrect) {
                     acc.wrongQuizzes.splice(state.reviewIndex, 1);
                     saveAccounts();
+                    syncActiveAccountToRoster();
                 } else {
                     state.reviewIndex += 1;
                 }
@@ -2244,26 +2380,6 @@
                 state.reviewOrderingSelection = [];
                 state.reviewChecked = false;
                 state.reviewIsCorrect = false;
-                render();
-            };
-
-            window.toggleDailyAmalItem = function (amalKey) {
-                const acc = getActiveAccount();
-                if (!acc) return;
-                const today = todayIsoDate();
-                if (!acc.dailyAmal || acc.dailyAmal.date !== today) {
-                    acc.dailyAmal = { date: today, items: [] };
-                }
-                const idx = acc.dailyAmal.items.indexOf(amalKey);
-                if (idx >= 0) {
-                    acc.dailyAmal.items.splice(idx, 1);
-                } else {
-                    acc.dailyAmal.items.push(amalKey);
-                    acc.xp = (acc.xp || 0) + 5;
-                    playSoundEffect("correct");
-                }
-                saveAccounts();
-                syncActiveAccountToRoster();
                 render();
             };
 
@@ -2309,6 +2425,7 @@
             window.exitStaffStudio = function () {
                 const acc = getActiveAccount();
                 state.staffRole = null;
+                if (window.__edukafaCloud) window.__edukafaCloud.stopRosterListener();
                 if (acc) {
                     const subs = getSubjectsForYear(acc.year);
                     if (subs.length > 0 && !subs.some(s => s.name === state.selectedSubjectName)) {
@@ -2939,12 +3056,38 @@
                 const ok = await window.__edukafaCloud.connect(state.cloudConfigInput);
                 if (ok) {
                     localStorage.setItem("edukafa_manual_cloud_cfg_v1", state.cloudConfigInput.trim());
+                    if (state.staffRole) window.__edukafaCloud.startRosterListener();
                     state.cloudStatusMsg = "✅ Berjaya disambungkan ke Firebase Firestore!";
                     playSoundEffect("complete");
                 } else {
                     state.cloudStatusMsg = "❌ Konfigurasi Firebase tidak sah atau gagal disambung.";
                     playSoundEffect("wrong");
                 }
+                render();
+            };
+
+            window.updateStaffPinsAdmin = function () {
+                const tPin = String(state.newTeacherPinInput || "").trim();
+                const aPin = String(state.newAdminPinInput || "").trim();
+                if (!tPin && !aPin) {
+                    state.pinUpdateMsg = "Sila masukkan sekurang-kurangnya satu PIN baharu (minimum 4 aksara).";
+                    playSoundEffect("wrong");
+                    render();
+                    return;
+                }
+                if ((tPin && tPin.length < 4) || (aPin && aPin.length < 4)) {
+                    state.pinUpdateMsg = "PIN mestilah sekurang-kurangnya 4 angka/aksara.";
+                    playSoundEffect("wrong");
+                    render();
+                    return;
+                }
+                if (tPin) state.settings.teacherPinHash = sha256Hex(tPin);
+                if (aPin) state.settings.adminPinHash = sha256Hex(aPin);
+                saveSettings();
+                state.newTeacherPinInput = "";
+                state.newAdminPinInput = "";
+                state.pinUpdateMsg = "✅ PIN baharu disimpan dalam bentuk tersulit (SHA-256) pada peranti ini.";
+                playSoundEffect("correct");
                 render();
             };
 
@@ -3289,9 +3432,6 @@
                     });
                 });
 
-                const today = todayIsoDate();
-                const dailyItems = (acc.dailyAmal && acc.dailyAmal.date === today) ? acc.dailyAmal.items : [];
-
                 return `
                     ${renderStaffPreviewBanner()}
                     <div class="flex-1 flex flex-col lilac-canvas overflow-hidden">
@@ -3320,8 +3460,7 @@
                             <div class="flex items-center gap-2">
                                 ${[
                                     { id: "all", label: "Semua" },
-                                    { id: "lessons", label: "Subjek" },
-                                    { id: "score", label: "Amal Harian" }
+                                    { id: "lessons", label: "Subjek" }
                                 ].map(t => `
                                     <button type="button" onclick="window.setHomeFilterTab('${t.id}')"
                                         class="px-4 py-1.5 rounded-full text-xs font-extrabold transition ${state.homeFilterTab === t.id ? "bg-[#111114] text-white" : "border border-[#111114]/25 bg-white/40 text-[#111114]"}">
@@ -3350,7 +3489,7 @@
 
                             <div class="grid grid-cols-4 gap-2.5 pt-1">
                                 ${featuredSubjects.map(item => `
-                                    <button type="button" onclick="window.openSubjectDetail('${escapeHtml(item.subject.name)}')"
+                                    <button type="button" onclick="window.openSubjectDetail('${escapeJsAttr(item.subject.name)}')"
                                         class="flex flex-col items-center group">
                                         <div class="w-full h-24 rounded-[1.5rem] striped-bar-track p-1 flex flex-col justify-end relative overflow-hidden">
                                             <div class="w-full rounded-[1.25rem] flex flex-col items-center justify-between py-2 transition-all duration-500"
@@ -3375,68 +3514,40 @@
                         <div class="flex-1 bg-white rounded-t-[2.25rem] px-5 pt-4 pb-3 overflow-y-auto no-scrollbar space-y-4 shadow-inner">
                             <div class="w-8 h-1 rounded-full bg-slate-200 mx-auto"></div>
 
-                            ${state.homeFilterTab === "score" ? `
-                                <div class="space-y-3">
-                                    <div class="flex items-center justify-between">
-                                        <h3 class="font-display text-base font-extrabold text-[#111114]">
-                                            Mutaba'ah Amal Harian (+5 XP)
-                                        </h3>
-                                        <span class="text-xs font-extrabold text-[#6B5CE7]">${dailyItems.length}/3</span>
-                                    </div>
-                                    ${[
-                                        { id: "solat", title: "Solat 5 Waktu", desc: "Menunaikan solat fardu tepat pada waktunya" },
-                                        { id: "quran", title: "Baca Al-Quran / Iqra'", desc: "Membaca sekurang-kurangnya satu muka surat" },
-                                        { id: "doa", title: "Doa Ibu Bapa & Guru", desc: "Mendoakan kesejahteraan ibu bapa dan guru" }
-                                    ].map(amal => {
-                                        const checked = dailyItems.includes(amal.id);
+                            <div class="space-y-2.5">
+                                <div class="flex items-center justify-between">
+                                    <h3 class="font-display text-base font-extrabold text-[#111114]">
+                                        Subjek Tahun ${acc.year} (${subjects.length})
+                                    </h3>
+                                    <span class="text-[11px] font-bold text-slate-400">Ketik subjek</span>
+                                </div>
+                                <div class="grid grid-cols-2 gap-2.5">
+                                    ${subjects.map((sub, idx) => {
+                                        const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
+                                        const total = sub.chapters.length;
+                                        const theme = PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length];
                                         return `
-                                            <button type="button" onclick="window.toggleDailyAmalItem('${amal.id}')"
-                                                class="w-full p-3.5 rounded-[1.5rem] border text-left flex items-center justify-between transition ${checked ? "bg-[#F3FAD8] border-[#C8E86B]" : "bg-[#F7F6FB] border-slate-100"}">
-                                                <div>
-                                                    <div class="text-xs font-extrabold text-[#111114]">${amal.title}</div>
-                                                    <div class="text-[11px] text-slate-500">${amal.desc}</div>
-                                                </div>
-                                                <span class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold ${checked ? "bg-[#111114] text-white" : "bg-white border border-slate-300 text-transparent"}">
-                                                    ✓
+                                            <button type="button" onclick="window.openSubjectDetail('${escapeJsAttr(sub.name)}')"
+                                                class="p-3 rounded-[1.5rem] bg-[#F7F6FB] hover:bg-[#ECE8FA]/60 text-left flex items-center gap-2.5 transition">
+                                                <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-lg shrink-0"
+                                                    style="background-color: ${theme.soft};">
+                                                    ${sub.icon}
                                                 </span>
+                                                <div class="min-w-0 flex-1">
+                                                    <div class="text-xs font-extrabold text-[#111114] truncate">
+                                                        ${escapeHtml(sub.name)}
+                                                    </div>
+                                                    <div class="text-[10px] font-bold text-slate-500">
+                                                        ${done}/${total} pelajaran
+                                                    </div>
+                                                </div>
                                             </button>
                                         `;
                                     }).join("")}
                                 </div>
-                            ` : `
-                                <div class="space-y-2.5">
-                                    <div class="flex items-center justify-between">
-                                        <h3 class="font-display text-base font-extrabold text-[#111114]">
-                                            Subjek Tahun ${acc.year} (${subjects.length})
-                                        </h3>
-                                        <span class="text-[11px] font-bold text-slate-400">Ketik subjek</span>
-                                    </div>
-                                    <div class="grid grid-cols-2 gap-2.5">
-                                        ${subjects.map((sub, idx) => {
-                                            const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
-                                            const total = sub.chapters.length;
-                                            const theme = PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length];
-                                            return `
-                                                <button type="button" onclick="window.openSubjectDetail('${escapeHtml(sub.name)}')"
-                                                    class="p-3 rounded-[1.5rem] bg-[#F7F6FB] hover:bg-[#ECE8FA]/60 text-left flex items-center gap-2.5 transition">
-                                                    <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-lg shrink-0"
-                                                        style="background-color: ${theme.soft};">
-                                                        ${sub.icon}
-                                                    </span>
-                                                    <div class="min-w-0 flex-1">
-                                                        <div class="text-xs font-extrabold text-[#111114] truncate">
-                                                            ${escapeHtml(sub.name)}
-                                                        </div>
-                                                        <div class="text-[10px] font-bold text-slate-500">
-                                                            ${done}/${total} pelajaran
-                                                        </div>
-                                                    </div>
-                                                </button>
-                                            `;
-                                        }).join("")}
-                                    </div>
-                                </div>
+                            </div>
 
+                            ${state.homeFilterTab !== "lessons" ? `
                                 <div class="space-y-2.5 pt-1">
                                     <h3 class="font-display text-sm font-extrabold text-[#111114]">
                                         Pelajaran Sedia Dipelajari
@@ -3463,7 +3574,7 @@
                                         </button>
                                     `).join("")}
                                 </div>
-                            `}
+                            ` : ""}
                         </div>
                     </div>
                     ${renderBottomNav("home")}
@@ -3505,24 +3616,9 @@
                                 </span>
                             </div>
 
-                            <div class="rounded-[1.75rem] overflow-hidden bg-[#ECE8FA] p-2">
-                                ${renderPuzzleCollaborationSvg()}
-                            </div>
-
                             <div class="flex items-center justify-between text-xs font-bold text-slate-500">
-                                <span>📚 ${sub.chapters.length} Pelajaran Berperingkat</span>
+                                <span>📚 ${sub.chapters.length} Pelajaran</span>
                                 <span>🔒 Selesai bab untuk buka seterusnya</span>
-                            </div>
-
-                            <div class="space-y-1.5">
-                                <div class="text-xs font-extrabold text-[#111114]">Barisan Guru Pembimbing</div>
-                                <div class="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-                                    ${KAFA_MENTORS.slice(0, 6).map(m => `
-                                        <div class="w-11 h-11 rounded-full border-2 border-white shadow-xs shrink-0 overflow-hidden bg-[#ECE8FA]">
-                                            ${renderMentorSvgAvatar(m, { sizeClass: "w-11 h-11" })}
-                                        </div>
-                                    `).join("")}
-                                </div>
                             </div>
 
                             ${allDone ? `
@@ -3536,7 +3632,7 @@
                                 </div>
                             ` : ""}
 
-                            <div class="space-y-2.5 pt-1">
+                            <div class="grid grid-cols-2 gap-3 pt-1">
                                 ${sub.chapters.map((ch, idx) => {
                                     const completed = isChapterCompleted(acc, ch.id);
                                     const unlocked = isChapterUnlocked(acc, sub, idx);
@@ -3545,15 +3641,15 @@
                                         <button type="button"
                                             onclick="${unlocked ? `window.openChapterStudy('${ch.id}')` : ""}"
                                             ${!unlocked ? "disabled" : ""}
-                                            class="w-full p-4 rounded-[1.5rem] border text-left flex items-center justify-between gap-3 transition ${
+                                            class="aspect-square p-3.5 rounded-2xl border-2 text-left flex flex-col justify-between transition ${
                                                 completed
-                                                    ? "bg-[#F3FAD8]/65 border-[#C8E86B]"
+                                                    ? "bg-[#F3FAD8]/75 border-[#C8E86B]"
                                                     : unlocked
-                                                        ? "bg-[#F7F6FB] border-slate-200 hover:border-[#6B5CE7] active:scale-[0.99]"
+                                                        ? "bg-[#F7F6FB] border-slate-200 hover:border-[#6B5CE7] active:scale-[0.98]"
                                                         : "bg-slate-50 border-slate-100 opacity-65 cursor-not-allowed"
                                             }">
-                                            <div class="flex items-center gap-3 min-w-0">
-                                                <span class="w-9 h-9 rounded-full flex items-center justify-center text-xs font-extrabold shrink-0 ${
+                                            <div class="flex items-center justify-between gap-1.5 w-full">
+                                                <span class="w-8 h-8 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 ${
                                                     completed
                                                         ? "bg-[#111114] text-white"
                                                         : unlocked
@@ -3562,26 +3658,27 @@
                                                 }">
                                                     ${completed ? "✓" : unlocked ? (idx + 1) : "🔒"}
                                                 </span>
-                                                <div class="min-w-0">
-                                                    <div class="text-xs font-extrabold text-[#111114] leading-snug">
-                                                        ${escapeHtml(ch.title)}
-                                                    </div>
-                                                    <div class="text-[11px] text-slate-500 truncate mt-0.5">
-                                                        ${unlocked
-                                                            ? escapeHtml(ch.subtitle || "Ketik untuk mula belajar")
-                                                            : "Selesaikan Pelajaran sebelumnya dahulu untuk membuka"}
-                                                    </div>
+                                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold shrink-0 ${
+                                                    completed
+                                                        ? "bg-white text-[#111114]"
+                                                        : unlocked
+                                                            ? "bg-[#111114] text-white"
+                                                            : "bg-slate-200 text-slate-500"
+                                                }">
+                                                    ${completed ? "Ulang" : unlocked ? "Buka" : "Kunci"}
+                                                </span>
+                                            </div>
+
+                                            <div class="space-y-1 pt-2">
+                                                <div class="text-xs font-extrabold text-[#111114] leading-snug line-clamp-3">
+                                                    ${escapeHtml(ch.title)}
+                                                </div>
+                                                <div class="text-[10px] text-slate-500 leading-tight line-clamp-2">
+                                                    ${unlocked
+                                                        ? escapeHtml(ch.subtitle || "Ketik untuk mula belajar")
+                                                        : "Selesaikan bab sebelumnya"}
                                                 </div>
                                             </div>
-                                            <span class="px-3 py-1 rounded-full text-[10px] font-extrabold shrink-0 ${
-                                                completed
-                                                    ? "bg-white text-[#111114]"
-                                                    : unlocked
-                                                        ? "bg-[#111114] text-white"
-                                                        : "bg-slate-200 text-slate-500"
-                                            }">
-                                                ${completed ? "Ulang" : unlocked ? "Buka" : "Terkunci"}
-                                            </span>
                                         </button>
                                     `;
                                 }).join("")}
@@ -3726,7 +3823,7 @@
 
                     if (q.type === "matching") {
                         const pairs = q.pairs || [];
-                        const rightItems = pairs.map(p => p.right);
+                        const rightItems = pairs.map(p => p.right).slice().sort((a, b) => a.localeCompare(b));
                         qBody = `
                             <div class="grid grid-cols-2 gap-2.5">
                                 <div class="space-y-2">
@@ -3734,7 +3831,7 @@
                                         const paired = state.matchingPairs.some(mp => mp.left === p.left);
                                         const active = state.matchingLeftSelected === p.left;
                                         return `
-                                            <button type="button" onclick="window.selectMatchingLeft('${escapeHtml(p.left)}')"
+                                            <button type="button" onclick="window.selectMatchingLeft('${escapeJsAttr(p.left)}')"
                                                 ${paired ? "disabled" : ""}
                                                 class="w-full p-3 rounded-2xl border-2 text-left text-xs font-bold transition ${
                                                     paired ? "bg-[#F3FAD8] border-[#C8E86B] text-[#111114]"
@@ -3750,7 +3847,7 @@
                                     ${rightItems.map(rText => {
                                         const paired = state.matchingPairs.some(mp => mp.right === rText);
                                         return `
-                                            <button type="button" onclick="window.selectMatchingRight('${escapeHtml(rText)}')"
+                                            <button type="button" onclick="window.selectMatchingRight('${escapeJsAttr(rText)}')"
                                                 ${paired ? "disabled" : ""}
                                                 class="w-full p-3 rounded-2xl border-2 text-left text-xs font-bold transition ${
                                                     paired ? "bg-[#F3FAD8] border-[#C8E86B] text-[#111114]"
@@ -3780,7 +3877,7 @@
                                     ${items.map(it => {
                                         const chosen = state.orderingSelection.includes(it);
                                         return `
-                                            <button type="button" onclick="window.toggleOrderingItem('${escapeHtml(it)}')"
+                                            <button type="button" onclick="window.toggleOrderingItem('${escapeJsAttr(it)}')"
                                                 class="w-full p-3 rounded-2xl border text-left text-xs font-bold ${chosen ? "bg-[#ECE8FA] border-[#6B5CE7]" : "bg-white border-slate-200"}">
                                                 ${escapeHtml(it)}
                                             </button>
@@ -3904,7 +4001,7 @@
                                 </div>
                             ` : ""}
 
-                            <button type="button" onclick="window.openSubjectDetail('${escapeHtml(ch.subject)}')"
+                            <button type="button" onclick="window.openSubjectDetail('${escapeJsAttr(ch.subject)}')"
                                 class="w-full max-w-xs py-3.5 rounded-full bg-[#111114] text-white font-display text-xs font-extrabold">
                                 Kembali ke Senarai Pelajaran
                             </button>
@@ -3917,7 +4014,7 @@
                     <div class="flex-1 flex flex-col bg-white overflow-hidden">
                         <div class="px-4 pt-4 pb-2.5 border-b border-slate-100 shrink-0 space-y-2.5">
                             <div class="flex items-center justify-between gap-2">
-                                <button type="button" onclick="window.openSubjectDetail('${escapeHtml(ch.subject)}')" class="circle-icon-btn bg-white text-[#111114]">
+                                <button type="button" onclick="window.openSubjectDetail('${escapeJsAttr(ch.subject)}')" class="circle-icon-btn bg-white text-[#111114]">
                                     ←
                                 </button>
                                 <div class="text-center min-w-0 flex-1">
@@ -3997,7 +4094,7 @@
                                     ${(q.correctOrder || []).map(it => {
                                         const chosen = state.reviewOrderingSelection.includes(it);
                                         return `
-                                            <button type="button" onclick="window.toggleReviewOrderingItem('${escapeHtml(it)}')"
+                                            <button type="button" onclick="window.toggleReviewOrderingItem('${escapeJsAttr(it)}')"
                                                 class="w-full p-3 rounded-2xl border text-left text-xs font-bold ${chosen ? "bg-[#ECE8FA] border-[#6B5CE7]" : "bg-white border-slate-200"}">
                                                 ${escapeHtml(it)}
                                             </button>
@@ -4315,7 +4412,7 @@
                                 <span class="text-[11px] font-extrabold text-slate-500">Subjek Tahun ${state.editorYear}</span>
                                 <div class="flex gap-1.5">
                                     ${currentSub ? `
-                                        <button type="button" onclick="window.openSubjectManagerModal('${escapeHtml(currentSub.name)}')"
+                                        <button type="button" onclick="window.openSubjectManagerModal('${escapeJsAttr(currentSub.name)}')"
                                             class="px-2.5 py-1 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-[10px] font-extrabold">
                                             ✏️ Edit Subjek
                                         </button>
@@ -4329,7 +4426,7 @@
 
                             <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
                                 ${subjects.map(s => `
-                                    <button type="button" onclick="window.selectEditorSubject('${escapeHtml(s.name)}')"
+                                    <button type="button" onclick="window.selectEditorSubject('${escapeJsAttr(s.name)}')"
                                         class="px-3 py-1.5 rounded-2xl text-xs font-extrabold shrink-0 border ${state.editorSubjectName === s.name ? "bg-[#ECE8FA] border-[#6B5CE7] text-[#111114]" : "bg-white border-slate-200 text-slate-600"}">
                                         ${s.icon} ${escapeHtml(s.name)}
                                     </button>
@@ -4579,7 +4676,7 @@
                             </div>
 
                             ${state.subjectEditTargetName ? `
-                                <button type="button" onclick="window.requestOrConfirmDeleteSubject('${escapeHtml(state.subjectEditTargetName)}')"
+                                <button type="button" onclick="window.requestOrConfirmDeleteSubject('${escapeJsAttr(state.subjectEditTargetName)}')"
                                     class="w-full py-2.5 rounded-full text-xs font-extrabold ${state.subjectDeleteConfirmName === state.subjectEditTargetName ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-600"}">
                                     ${state.subjectDeleteConfirmName === state.subjectEditTargetName ? "Ketik Sekali Lagi Untuk Padam Subjek" : "🗑️ Padam Subjek Ini"}
                                 </button>
@@ -4698,9 +4795,9 @@
                                         </div>
                                         <div class="flex gap-1.5">
                                             ${["ALL", ...CLASS_NAMES].map(c => `
-                                                <button type="button" onclick="window.setRosterFilter('class', '${c}')"
+                                                <button type="button" onclick="window.setRosterFilter('class', '${escapeJsAttr(c)}')"
                                                     class="px-3 py-1 rounded-full text-[11px] font-extrabold ${state.rosterFilterClass === c ? "bg-[#6B5CE7] text-white" : "bg-[#F7F6FB] text-slate-600"}">
-                                                    ${c === "ALL" ? "Semua Kelas" : c}
+                                                    ${c === "ALL" ? "Semua Kelas" : escapeHtml(c)}
                                                 </button>
                                             `).join("")}
                                         </div>
@@ -4779,6 +4876,28 @@
                                             Sambung ke Firebase
                                         </button>
                                         ${state.cloudStatusMsg ? `<div class="text-xs font-bold text-[#111114]">${escapeHtml(state.cloudStatusMsg)}</div>` : ""}
+                                    </div>
+
+                                    <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] space-y-2.5">
+                                        <h3 class="font-display text-sm font-extrabold text-[#111114]">🔒 Keselamatan PIN Guru & Admin</h3>
+                                        <p class="text-[11px] text-slate-500">Tukar PIN akses bagi peranti pentadbir ini. Semua PIN disahkan menggunakan cincangan kriptografi SHA-256.</p>
+                                        <div class="grid grid-cols-2 gap-2">
+                                            <input type="password"
+                                                value="${escapeHtml(state.newTeacherPinInput)}"
+                                                oninput="state.newTeacherPinInput = this.value"
+                                                placeholder="PIN Guru Baharu"
+                                                class="p-2.5 rounded-2xl bg-white border border-slate-200 text-xs font-bold">
+                                            <input type="password"
+                                                value="${escapeHtml(state.newAdminPinInput)}"
+                                                oninput="state.newAdminPinInput = this.value"
+                                                placeholder="PIN Admin Baharu"
+                                                class="p-2.5 rounded-2xl bg-white border border-slate-200 text-xs font-bold">
+                                        </div>
+                                        <button type="button" onclick="window.updateStaffPinsAdmin()"
+                                            class="w-full py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold">
+                                            Simpan PIN Baharu
+                                        </button>
+                                        ${state.pinUpdateMsg ? `<div class="text-xs font-bold text-[#111114]">${escapeHtml(state.pinUpdateMsg)}</div>` : ""}
                                     </div>
                                 </div>
                             `}
@@ -4898,6 +5017,12 @@
                 document.addEventListener("DOMContentLoaded", initApp);
             } else {
                 initApp();
+            }
+
+            if ("serviceWorker" in navigator && window.location && window.location.protocol.startsWith("http")) {
+                window.addEventListener("load", function () {
+                    navigator.serviceWorker.register("./sw.js").catch(function () {});
+                });
             }
         })();
     </script>
