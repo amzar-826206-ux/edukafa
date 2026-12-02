@@ -1,0 +1,15 @@
+{
+  "name": "EduKAFA",
+  "short_name": "EduKAFA",
+  "start_url": "/edukafa/index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#16a34a",
+  "icons": [
+    {
+      "src": "icon.jpg",
+      "sizes": "512x512",
+      "type": "image/jpeg"
+    }
+  ]
+}
