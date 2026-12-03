@@ -2,8 +2,6 @@
 <html lang="ms">
 <head>
     <meta charset="UTF-8">
-    <link rel="manifest" href="manifest.json">
-    <link rel="apple-touch-icon" href="icon1.jpg">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <meta name="theme-color" content="#C3B8EC">
     <meta name="apple-mobile-web-app-capable" content="yes">
@@ -47,28 +45,18 @@
         .chat-scroll-area {
             scroll-behavior: smooth;
         }
-        /* Palet Pastel Lavender & Graf Kapsul Berjalur */
+        /* Palet Pastel Lavender & Gaya Kapsul */
         .lilac-canvas {
             background-color: #DCD6F0;
         }
         .lilac-hero {
             background-color: #C3B8EC;
         }
-        .striped-bar-track {
-            background-color: rgba(255, 255, 255, 0.35);
-            background-image: repeating-linear-gradient(
-                -45deg,
-                rgba(255, 255, 255, 0.6) 0px,
-                rgba(255, 255, 255, 0.6) 4px,
-                transparent 4px,
-                transparent 9px
-            );
-        }
         .circle-icon-btn {
             width: 2.5rem;
             height: 2.5rem;
             border-radius: 9999px;
-            border: 1.5px solid rgba(17, 17, 20, 0.25);
+            border: 1.5px solid rgba(17, 17, 20, 0.2);
             display: inline-flex;
             align-items: center;
             justify-content: center;
@@ -154,12 +142,13 @@
     <!-- Bekas Utama Aplikasi Mudah Alih -->
     <div id="app" class="max-w-md mx-auto h-[100dvh] bg-white sm:my-0 shadow-2xl relative flex flex-col overflow-hidden"></div>
 
-    <!-- Pengurus Sambungan Awan Firebase (Jimat Kuota & Segerak Nota Guru) -->
+    <!-- Pengurus Sambungan Awan Firebase (Dipertingkat dengan Pengesahan Firestore & Sokongan Mod Hibrid) -->
     <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
-        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-        import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, query, where, orderBy, limit, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { initializeApp, deleteApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, getDoc, setDoc, deleteDoc, collection, onSnapshot, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
+        // Menghurai teks konfigurasi Firebase sama ada format JSON ketat atau objek JavaScript biasa
         function parseFirebaseConfigInput(raw) {
             if (!raw) return null;
             if (typeof raw === "object") return raw;
@@ -176,7 +165,7 @@
                         return JSON.parse(slice);
                     } catch (e2) {
                         const obj = {};
-                        const keys = ["apiKey", "authDomain", "projectId", "storageBucket", "messagingSenderId", "appId"];
+                        const keys = ["apiKey", "authDomain", "projectId", "storageBucket", "messagingSenderId", "appId", "measurementId"];
                         keys.forEach((k) => {
                             const re = new RegExp(k + '\\s*:\\s*["\']([^"\']+)["\']');
                             const m = slice.match(re);
@@ -191,25 +180,79 @@
 
         const cloudManager = {
             ready: false,
+            connecting: false,
             connectPromise: null,
             activeConfig: null,
+            firebaseApp: null,
             db: null,
-            appId: "edukafa-sekolah",
+            auth: null,
+            user: null,
+            appId: "edukafa-skdbr",
+            lastError: "",
+            authModeNote: "",
             unsub: null,
 
             async connect(rawConfig) {
                 const cfg = parseFirebaseConfigInput(rawConfig);
-                if (!cfg || !cfg.apiKey || !cfg.projectId) return false;
+                if (!cfg || !cfg.apiKey || !cfg.projectId) {
+                    this.ready = false;
+                    this.lastError = "Konfigurasi Firebase tidak lengkap (apiKey atau projectId tiada).";
+                    if (typeof window.render === "function") window.render();
+                    return false;
+                }
+
+                this.connecting = true;
+                this.lastError = "";
+                if (typeof window.render === "function") window.render();
+
                 const task = (async () => {
                     try {
+                        // Tutup sambungan lama jika ada sebelum menyambung semula
+                        if (this.unsub) {
+                            this.unsub();
+                            this.unsub = null;
+                        }
+                        if (this.firebaseApp) {
+                            try { await deleteApp(this.firebaseApp); } catch (e) {}
+                        }
+
                         const app = initializeApp(cfg, "edukafa-" + Date.now());
                         const auth = getAuth(app);
-                        await signInAnonymously(auth);
                         const db = getFirestore(app);
+
+                        this.firebaseApp = app;
+                        this.auth = auth;
                         this.db = db;
                         this.activeConfig = cfg;
-                        this.appId = cfg.projectId || "edukafa-sekolah";
+                        this.appId = cfg.projectId || "edukafa-skdbr";
+
+                        // Langkah 1: Cuba pengesahan pengguna (Custom Token -> Anonymous)
+                        let authOk = false;
+                        try {
+                            if (typeof __initial_auth_token !== "undefined" && __initial_auth_token) {
+                                const cred = await signInWithCustomToken(auth, __initial_auth_token);
+                                this.user = cred.user;
+                                authOk = true;
+                                this.authModeNote = "Token Khas Aktif";
+                            } else {
+                                const cred = await signInAnonymously(auth);
+                                this.user = cred.user;
+                                authOk = true;
+                                this.authModeNote = "Anonymous Auth Aktif";
+                            }
+                        } catch (authErr) {
+                            // Jika Anonymous Auth belum diaktifkan di konsol Firebase, teruskan uji akses terus Firestore
+                            this.authModeNote = "Akses Terus Firestore (Auth: " + (authErr.code || "skip") + ")";
+                        }
+
+                        // Langkah 2: Sahkan sambungan sebenar ke Firestore dengan bacaan ujian ringan
+                        const probeRef = doc(db, "artifacts", this.appId, "public", "data", "syllabus", "year_3");
+                        await getDoc(probeRef);
+
                         this.ready = true;
+                        this.connecting = false;
+                        this.lastError = "";
+
                         if (typeof window.render === "function") {
                             window.render();
                         }
@@ -219,9 +262,20 @@
                         return true;
                     } catch (err) {
                         this.ready = false;
+                        this.connecting = false;
+                        const code = err && err.code ? err.code : "";
+                        if (code === "permission-denied") {
+                            this.lastError = "Akses Firestore disekat (permission-denied). Sila aktifkan 'Anonymous' di Firebase Authentication atau laraskan Firestore Rules.";
+                        } else {
+                            this.lastError = "Gagal sambung ke Firebase: " + (err && err.message ? err.message : "Ralat rangkaian");
+                        }
+                        if (typeof window.render === "function") {
+                            window.render();
+                        }
                         return false;
                     }
                 })();
+
                 this.connectPromise = task;
                 return task;
             },
@@ -236,6 +290,8 @@
                     if (typeof window.__syncRosterFromCloud === "function") {
                         window.__syncRosterFromCloud(list);
                     }
+                }, (err) => {
+                    this.lastError = "Ralat aliran data murid: " + (err.code || err.message);
                 });
             },
 
@@ -338,24 +394,31 @@
                 }
             },
 
+            // Muat turun carta XP mengikut tahun tanpa memerlukan indeks komposit Firestore
             async fetchLeaderboardByYear(yearNum) {
                 if (this.connectPromise) await this.connectPromise.catch(() => {});
                 if (!this.ready || !this.db) return null;
                 const cacheKey = "edukafa_lb_cache_y" + Number(yearNum);
                 try {
                     const cached = JSON.parse(localStorage.getItem(cacheKey) || "null");
-                    if (cached && (Date.now() - cached.ts) < 5 * 60 * 1000) {
+                    if (cached && (Date.now() - cached.ts) < 3 * 60 * 1000) {
                         return cached.list;
                     }
                 } catch (e) {}
                 try {
                     const colRef = collection(this.db, "artifacts", this.appId, "public", "data", "student_codes");
-                    const q = query(colRef, where("year", "==", Number(yearNum)), orderBy("xp", "desc"), limit(50));
-                    const snap = await getDocs(q);
+                    const snap = await getDocs(colRef);
                     const list = [];
-                    snap.forEach(d => list.push(d.data()));
-                    localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), list }));
-                    return list;
+                    snap.forEach(d => {
+                        const row = d.data();
+                        if (row && Number(row.year) === Number(yearNum)) {
+                            list.push(row);
+                        }
+                    });
+                    list.sort((a, b) => (Number(b.xp) || 0) - (Number(a.xp) || 0));
+                    const topList = list.slice(0, 50);
+                    localStorage.setItem(cacheKey, JSON.stringify({ ts: Date.now(), list: topList }));
+                    return topList;
                 } catch (e) {
                     return null;
                 }
@@ -377,9 +440,10 @@
             measurementId: "G-90FT2C39VQ"
         };
 
-        const savedCfg = window.__CUSTOM_FIREBASE_CONFIG__ || localStorage.getItem("edukafa_manual_cloud_cfg_v1");
-        if (savedCfg) {
-            cloudManager.connect(savedCfg);
+        const manualSaved = localStorage.getItem("edukafa_manual_cloud_cfg_v1");
+        const initialCfg = manualSaved ? parseFirebaseConfigInput(manualSaved) : window.__CUSTOM_FIREBASE_CONFIG__;
+        if (initialCfg) {
+            cloudManager.connect(initialCfg);
         }
     </script>
 
@@ -399,13 +463,13 @@
             const DEMO_T3_NAME = "MUHAMMAD DANISH BIN AHMAD";
             const DEMO_T5_NAME = "NUR AISYAH BINTI ZAKARIA";
 
-            // Palet 4 Bar Pastel Mengikut Gambar Rujukan
+            // Palet Warna Pastel untuk Kad Subjek
             const PASTEL_BAR_THEMES = [
                 { fill: "#6B5CE7", soft: "#ECE9FC", text: "#4C3EC7" },
-                { fill: "#FFB866", soft: "#FFF2E2", text: "#C26D0A" },
-                { fill: "#C8E86B", soft: "#F3FAD8", text: "#5B7808" },
-                { fill: "#FF6BA9", soft: "#FFE8F2", text: "#C72A6E" },
-                { fill: "#5CE1E6", soft: "#E4FAFB", text: "#0E7C82" }
+                { fill: "#F59E0B", soft: "#FEF3C7", text: "#B45309" },
+                { fill: "#10B981", soft: "#D1FAE5", text: "#047857" },
+                { fill: "#EC4899", soft: "#FCE7F3", text: "#BE185D" },
+                { fill: "#06B6D4", soft: "#CFFAFE", text: "#0E7490" }
             ];
 
             // =================================================================
@@ -413,7 +477,7 @@
             // =================================================================
             let state = {
                 screen: "splash",
-                splashProgress: 18,
+                splashProgress: 20,
                 splashTimer: null,
 
                 settings: {
@@ -439,7 +503,7 @@
                 greetingMentorId: "ustaz-abu",
 
                 // Papan Pemuka Murid
-                homeFilterTab: "all", // 'all' | 'lessons' | 'score'
+                homeFilterTab: "subjects", // 'subjects' | 'amal'
                 selectedSubjectName: "Akidah",
                 selectedChapterId: null,
 
@@ -487,6 +551,8 @@
                 editorPasteRaw: "",
                 editorToast: "",
                 editorDeleteConfirmId: null,
+                editingChapterInlineId: null,
+                editingChapterInlineTitle: "",
 
                 // Borang Suntingan Bab
                 editorTitle: "",
@@ -522,7 +588,7 @@
             };
 
             // =================================================================
-            // KESAN BUNYI INTERAKTIF (WEB AUDIO API) — SETIAP BUTANG & SENTUHAN
+            // KESAN BUNYI INTERAKTIF (WEB AUDIO API)
             // =================================================================
             let audioCtx = null;
             let activeTapGain = null;
@@ -547,7 +613,7 @@
                         osc.type = "sine";
                         osc.frequency.setValueAtTime(640, now);
                         osc.frequency.exponentialRampToValueAtTime(430, now + 0.045);
-                        gain.gain.setValueAtTime(0.085, now);
+                        gain.gain.setValueAtTime(0.08, now);
                         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
                         activeTapGain = gain;
                         osc.start(now);
@@ -603,7 +669,6 @@
                 } catch (e) {}
             }
 
-            // Pendengar global supaya setiap butang yang ditekan mengeluarkan bunyi sentuhan
             document.addEventListener("click", function (e) {
                 const interactive = e.target && e.target.closest("button, [role='button'], select, summary, .tap-sound");
                 if (!interactive || interactive.disabled) return;
@@ -618,7 +683,7 @@
             };
 
             // =================================================================
-            // UTILITI KESELAMATAN & TEKS
+            // UTILITI KESELAMATAN & PENGESKAPAN STRING SELAMAT
             // =================================================================
             const DEFAULT_TEACHER_PIN_HASH = "edee29f882543b956620b26d0ee0e7e950399b1c4222f5de05e06425b4c995e9";
             const DEFAULT_ADMIN_PIN_HASH = "888df25ae35772424a560c7152a1de794440e0ea5cfee62828333a456a506e05";
@@ -638,8 +703,14 @@
                     .replace(/'/g, "&#39;");
             }
 
-            function escapeJsAttr(str) {
-                return escapeHtml(String(str == null ? "" : str).replace(/\\/g, "\\\\").replace(/'/g, "\\'"));
+            // Selamat digunakan di dalam hujah string tunggal JS dalam atribut onclick="..."
+            function escapeOnclickArg(str) {
+                return String(str == null ? "" : str)
+                    .replace(/\\/g, "\\\\")
+                    .replace(/'/g, "\\'")
+                    .replace(/"/g, "&quot;")
+                    .replace(/</g, "&lt;")
+                    .replace(/>/g, "&gt;");
             }
 
             function formatMultilineHtml(text) {
@@ -752,7 +823,7 @@
             }
 
             // =================================================================
-            // ILUSTRASI VEKTOR EDITORIAL & 12 USTAZ / USTAZAH
+            // ILUSTRASI VEKTOR & 12 USTAZ / USTAZAH
             // =================================================================
             function renderOnboardingOpenBookSvg() {
                 return `
@@ -762,9 +833,7 @@
                         <circle cx="195" cy="48" r="24" fill="#52D6F4"/>
                         <circle cx="187" cy="42" r="4" fill="#2CB5D6"/>
                         <circle cx="204" cy="54" r="5" fill="#2CB5D6"/>
-                        <circle cx="194" cy="60" r="2.5" fill="#2CB5D6"/>
                         <path d="M128 32 L130 37 L135 39 L130 41 L128 46 L126 41 L121 39 L126 37 Z" fill="#FDE047"/>
-                        <circle cx="122" cy="56" r="2.5" fill="#FFFFFF"/>
                         <g transform="translate(275, 42) rotate(12)">
                             <polygon points="35,0 70,16 35,32 0,16" fill="#5D4B8A"/>
                             <path d="M16 23 L16 37 Q35 45 54 37 L54 23" fill="#4B3B75"/>
@@ -775,32 +844,19 @@
                             <rect x="6" y="0" width="38" height="58" rx="5" fill="#55D8EA"/>
                             <rect x="13" y="12" width="22" height="10" rx="2" fill="#FDE68A"/>
                         </g>
-                        <g transform="translate(106, 62) rotate(-18)">
-                            <ellipse cx="26" cy="24" rx="24" ry="18" fill="#FFFBEB"/>
-                            <circle cx="16" cy="18" r="4" fill="#FF6BA9"/>
-                            <circle cx="28" cy="14" r="4" fill="#FFB866"/>
-                            <circle cx="38" cy="22" r="4" fill="#6B5CE7"/>
-                            <circle cx="22" cy="31" r="4" fill="#C8E86B"/>
-                        </g>
                         <g transform="translate(254, 88) rotate(32)">
                             <rect x="0" y="0" width="14" height="46" rx="3" fill="#FACC15"/>
                             <rect x="0" y="0" width="14" height="8" rx="2" fill="#18181B"/>
                             <polygon points="0,46 14,46 7,58" fill="#FDE68A"/>
-                            <polygon points="5,54 9,54 7,58" fill="#18181B"/>
                         </g>
-                        <path d="M105 170 Q155 110 150 65 L210 65 Q205 110 255 170 Z" fill="#A99BE0" opacity="0.5"/>
                         <path d="M55 162 Q125 145 180 168 Q235 145 305 162 L316 226 Q240 205 180 232 Q120 205 44 226 Z" fill="#2CC7C1"/>
                         <path d="M62 156 Q128 140 180 164 Q232 140 298 156 L306 216 Q236 196 180 222 Q124 196 54 216 Z" fill="#FFFDF7"/>
                         <line x1="180" y1="164" x2="180" y2="222" stroke="#CBD5E1" stroke-width="2"/>
                         <path d="M84 172 Q128 164 164 176" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
                         <path d="M82 185 Q128 177 164 189" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
-                        <path d="M80 198 Q128 190 164 202" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
                         <path d="M196 176 Q232 164 276 172" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
                         <path d="M196 189 Q232 177 278 185" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
-                        <path d="M196 202 Q232 190 280 198" fill="none" stroke="#CBD5E1" stroke-width="2.5" stroke-linecap="round"/>
                         <polygon points="104,213 114,215 112,238 107,232 101,237" fill="#FB7185"/>
-                        <path d="M16 250 L46 188 Q56 176 68 186 L64 214 L46 262 Z" fill="#F47280"/>
-                        <path d="M344 250 L314 188 Q304 176 292 186 L296 214 L314 262 Z" fill="#F47280"/>
                     </svg>
                 `;
             }
@@ -816,31 +872,6 @@
                             <circle cx="32" cy="33" r="5" fill="#38BDF8" stroke="#FFFFFF" stroke-width="2"/>
                             <path d="M28 49 Q32 60 36 49 Z" fill="#F97316"/>
                         </g>
-                    </svg>
-                `;
-            }
-
-            function renderPuzzleCollaborationSvg() {
-                return `
-                    <svg viewBox="0 0 320 190" class="w-full h-40 mx-auto" aria-hidden="true">
-                        <rect width="320" height="190" rx="24" fill="#ECE8FA"/>
-                        <polygon points="160,12 182,62 246,44 202,90 255,126 192,130 185,178 148,136 96,164 114,112 66,86 126,74" fill="#DDD6F7"/>
-                        <rect x="88" y="88" width="44" height="38" rx="6" fill="#FFB866"/>
-                        <circle cx="132" cy="107" r="7" fill="#FFB866"/>
-                        <rect x="134" y="106" width="46" height="42" rx="6" fill="#FF6BA9"/>
-                        <rect x="138" y="64" width="38" height="34" rx="6" fill="#C8E86B"/>
-                        <rect x="74" y="148" width="46" height="34" rx="6" fill="#C8E86B"/>
-                        <rect x="122" y="148" width="48" height="34" rx="6" fill="#FFB866"/>
-                        <rect x="172" y="148" width="48" height="34" rx="6" fill="#6B5CE7"/>
-                        <circle cx="68" cy="84" r="11" fill="#F3C69F"/>
-                        <path d="M56 78 C58 66, 80 68, 78 84" fill="#18181B"/>
-                        <path d="M50 148 L56 98 L82 98 L88 148 Z" fill="#9D8DF1"/>
-                        <circle cx="164" cy="46" r="11" fill="#D99B72"/>
-                        <circle cx="164" cy="34" r="7" fill="#18181B"/>
-                        <path d="M148 106 L152 60 L178 60 L182 106 Z" fill="#818CF8"/>
-                        <circle cx="234" cy="104" r="11" fill="#F5CBA7"/>
-                        <path d="M222 98 C226 88, 246 90, 246 106" fill="#18181B"/>
-                        <path d="M212 166 L222 118 L248 118 L256 166 Z" fill="#6B5CE7"/>
                     </svg>
                 `;
             }
@@ -1777,20 +1808,20 @@
 
             function authenticateStudentAccount(rawName, rawCode) {
                 const normName = normalizeStudentName(rawName);
-                const cleanCode = String(rawCode || "").trim().toUpperCase().replace(/\s+/g, "");
+                const clean = String(rawCode || "").trim().toUpperCase().replace(/\s+/g, "");
 
-                if (!normName || !cleanCode) {
+                if (!normName || !clean) {
                     return { error: "Sila masukkan Nama Penuh Murid dan Kod Khas." };
                 }
 
                 const rosterMatch = state.roster.find(r =>
                     normalizeStudentName(r.studentName) === normName &&
-                    String(r.code || "").toUpperCase() === cleanCode
+                    String(r.code || "").toUpperCase() === clean
                 );
 
                 const verified = rosterMatch
                     ? { year: Number(rosterMatch.year) || 3 }
-                    : verifySmartStudentCode(normName, cleanCode);
+                    : verifySmartStudentCode(normName, clean);
 
                 if (!verified) {
                     return { error: "Nama murid atau kod khas tidak sepadan. Sila semak ejaan nama penuh." };
@@ -1805,14 +1836,14 @@
                 const className = (rosterMatch && rosterMatch.className) || "Firdaus";
                 const callName = (rosterMatch && rosterMatch.callName) || extractStudentCallName(normName);
 
-                let existing = state.accounts.find(a => a.studentCode === cleanCode);
+                let existing = state.accounts.find(a => a.studentCode === clean);
                 let isFirstLogin = false;
 
                 if (!existing) {
                     isFirstLogin = true;
                     existing = {
-                        id: "acc-" + cleanCode,
-                        studentCode: cleanCode,
+                        id: "acc-" + clean,
+                        studentCode: clean,
                         name: normName,
                         callName: callName,
                         avatar: getAutoStudentAvatar(normName),
@@ -2391,6 +2422,7 @@
             function syncEditorFieldsFromChapter(chapterId) {
                 const ch = findChapterById(chapterId);
                 if (!ch) {
+                    state.editorChapterId = null;
                     state.editorTitle = "";
                     state.editorTitleArabic = "";
                     state.editorSubtitle = "";
@@ -2409,6 +2441,8 @@
                 state.editorFlashcards = JSON.parse(JSON.stringify(ch.flashcards || []));
                 state.editorQuizzes = JSON.parse(JSON.stringify(ch.quizzes || []));
                 state.editorDeleteConfirmId = null;
+                state.editingChapterInlineId = null;
+                state.editingChapterInlineTitle = "";
             }
 
             window.openStaffStudio = function (role) {
@@ -2489,6 +2523,48 @@
 
             window.selectEditorChapter = function (chapterId) {
                 syncEditorFieldsFromChapter(chapterId);
+                render();
+            };
+
+            window.startInlineChapterTitleEdit = function (chapterId) {
+                const ch = findChapterById(chapterId);
+                if (!ch) return;
+                if (state.editorChapterId !== chapterId) {
+                    syncEditorFieldsFromChapter(chapterId);
+                }
+                state.editingChapterInlineId = chapterId;
+                state.editingChapterInlineTitle = ch.title || "";
+                render();
+                setTimeout(() => {
+                    const inp = document.getElementById("inline-ch-title-input");
+                    if (inp) {
+                        inp.focus();
+                        inp.select();
+                    }
+                }, 20);
+            };
+
+            window.cancelInlineChapterTitleEdit = function () {
+                state.editingChapterInlineId = null;
+                state.editingChapterInlineTitle = "";
+                render();
+            };
+
+            window.saveInlineChapterTitle = function (chapterId) {
+                const ch = findChapterById(chapterId);
+                if (!ch) return;
+                const cleanTitle = String(state.editingChapterInlineTitle || "").trim();
+                if (cleanTitle) {
+                    ch.title = cleanTitle;
+                    if (state.editorChapterId === chapterId) {
+                        state.editorTitle = cleanTitle;
+                    }
+                    saveCourseData(state.editorYear);
+                    state.editorToast = `✅ Tajuk pelajaran dikemas kini kepada "${cleanTitle}"!`;
+                    playSoundEffect("correct");
+                }
+                state.editingChapterInlineId = null;
+                state.editingChapterInlineTitle = "";
                 render();
             };
 
@@ -2746,13 +2822,15 @@
                 render();
             };
 
+            // Pengurusan Tajuk Subjek (Boleh diklik terus pada tajuk subjek atau butang Edit Subjek)
             window.openSubjectManagerModal = function (targetSubName) {
                 state.showSubjectManagerModal = true;
                 state.subjectDeleteConfirmName = null;
                 if (targetSubName) {
-                    const sub = getSubjectObj(state.editorYear, targetSubName);
-                    state.subjectEditTargetName = sub ? sub.name : null;
-                    state.subjectFormName = sub ? sub.name : "";
+                    const yData = getYearData(state.editorYear);
+                    const sub = yData && yData.subjects.find(s => s.name === targetSubName);
+                    state.subjectEditTargetName = sub ? sub.name : targetSubName;
+                    state.subjectFormName = sub ? sub.name : targetSubName;
                     state.subjectFormArabic = sub ? (sub.arabic || "") : "";
                     state.subjectFormIcon = sub ? (sub.icon || "📘") : "📘";
                 } else {
@@ -2806,7 +2884,7 @@
                         color: "#6B5CE7",
                         chapters: [
                             createStandardLesson({
-                                id: `t${state.editorYear}-${nameClean.toLowerCase().replace(/[^a-z0-9]/g, "")}-1`,
+                                id: `t${state.editorYear}-${nameClean.toLowerCase().replace(/[^a-z0-9]/g, "")}-${Date.now()}`,
                                 year: state.editorYear,
                                 subject: nameClean,
                                 subjectArabic: state.subjectFormArabic.trim(),
@@ -2824,7 +2902,7 @@
 
                 saveCourseData(state.editorYear);
                 state.showSubjectManagerModal = false;
-                state.editorToast = "✅ Maklumat subjek dikemas kini!";
+                state.editorToast = `✅ Tajuk subjek "${nameClean}" berjaya dikemas kini!`;
                 playSoundEffect("correct");
                 render();
             };
@@ -3050,13 +3128,17 @@
 
             window.connectFirebaseCloudAdmin = async function () {
                 if (!window.__edukafaCloud) return;
-                const ok = await window.__edukafaCloud.connect(state.cloudConfigInput);
+                const targetCfg = state.cloudConfigInput.trim() || window.__CUSTOM_FIREBASE_CONFIG__;
+                const ok = await window.__edukafaCloud.connect(targetCfg);
                 if (ok) {
-                    localStorage.setItem("edukafa_manual_cloud_cfg_v1", state.cloudConfigInput.trim());
-                    state.cloudStatusMsg = "✅ Berjaya disambungkan ke Firebase Firestore!";
+                    if (state.cloudConfigInput.trim()) {
+                        localStorage.setItem("edukafa_manual_cloud_cfg_v1", state.cloudConfigInput.trim());
+                    }
+                    state.cloudStatusMsg = "✅ Berjaya disambungkan ke Firebase Firestore (" + window.__edukafaCloud.appId + ")!";
+                    window.__edukafaCloud.startAdminRosterListener();
                     playSoundEffect("complete");
                 } else {
-                    state.cloudStatusMsg = "❌ Konfigurasi Firebase tidak sah atau gagal disambung.";
+                    state.cloudStatusMsg = "❌ " + (window.__edukafaCloud.lastError || "Konfigurasi Firebase tidak sah atau gagal disambung.");
                     playSoundEffect("wrong");
                 }
                 render();
@@ -3067,9 +3149,9 @@
             // =================================================================
             function startSplashLoader() {
                 if (state.splashTimer) clearInterval(state.splashTimer);
-                state.splashProgress = 18;
+                state.splashProgress = 25;
                 state.splashTimer = setInterval(() => {
-                    state.splashProgress += 22;
+                    state.splashProgress += 25;
                     if (state.splashProgress >= 100) {
                         state.splashProgress = 100;
                         clearInterval(state.splashTimer);
@@ -3086,17 +3168,17 @@
                                 state.screen = "welcome";
                             }
                             render();
-                        }, 240);
+                        }, 200);
                     }
                     if (state.screen === "splash") render();
-                }, 260);
+                }, 220);
             }
 
             function renderSplashScreen() {
                 return `
                     <div class="flex-1 flex flex-col justify-between lilac-hero p-6 text-center">
                         <div class="pt-6">
-                            <span class="px-4 py-1.5 rounded-full bg-white/70 text-[#111114] text-xs font-extrabold tracking-wide">
+                            <span class="px-4 py-1.5 rounded-full bg-white/75 text-[#111114] text-xs font-extrabold tracking-wide">
                                 بِسْمِ اللَّهِ الرَّحْمَٰنِ الرَّحِيمِ
                             </span>
                         </div>
@@ -3165,7 +3247,7 @@
                 return `
                     <div class="flex-1 flex flex-col lilac-canvas overflow-y-auto no-scrollbar">
                         <div class="px-5 pt-5 pb-4 flex items-center justify-between">
-                            <button type="button" onclick="window.navigateTo('welcome')" class="circle-icon-btn bg-white/70 text-[#111114]" title="Kembali">
+                            <button type="button" onclick="window.navigateTo('welcome')" class="circle-icon-btn bg-white/75 text-[#111114]" title="Kembali">
                                 ←
                             </button>
                             <span class="font-display text-sm font-extrabold text-[#111114]">Log Masuk EduKAFA</span>
@@ -3370,6 +3452,9 @@
                 `;
             }
 
+            // =================================================================
+            // PAPAN UTAMA PELAJAR — KEMAS, RINGKAS & MUDAH DITEROKAI
+            // =================================================================
             function renderHomeScreen() {
                 const acc = getActiveAccount();
                 if (!acc) return renderLoginScreen();
@@ -3377,124 +3462,114 @@
                 const mentor = getAccountMentor(acc);
                 const subjects = getSubjectsForYear(acc.year);
 
-                const featuredSubjects = subjects.slice(0, 4).map((sub, idx) => {
-                    const total = sub.chapters.length || 1;
-                    const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
-                    const pct = Math.max(24, Math.round((done / total) * 100));
-                    return {
-                        subject: sub,
-                        done,
-                        total,
-                        pct,
-                        theme: PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length]
-                    };
-                });
+                // Kira jumlah keseluruhan pelajaran & bab selesai
+                let totalAllChapters = 0;
+                let totalDoneChapters = 0;
+                let nextRecommended = null;
 
-                const allChaptersFlat = [];
                 subjects.forEach(sub => {
                     sub.chapters.forEach((ch, idx) => {
-                        allChaptersFlat.push({
-                            chapter: ch,
-                            subject: sub,
-                            index: idx,
-                            unlocked: isChapterUnlocked(acc, sub, idx),
-                            completed: isChapterCompleted(acc, ch.id)
-                        });
+                        totalAllChapters += 1;
+                        const done = isChapterCompleted(acc, ch.id);
+                        if (done) {
+                            totalDoneChapters += 1;
+                        } else if (!nextRecommended && isChapterUnlocked(acc, sub, idx)) {
+                            nextRecommended = { chapter: ch, subject: sub };
+                        }
                     });
                 });
 
+                const overallPct = totalAllChapters > 0 ? Math.round((totalDoneChapters / totalAllChapters) * 100) : 0;
                 const today = todayIsoDate();
                 const dailyItems = (acc.dailyAmal && acc.dailyAmal.date === today) ? acc.dailyAmal.items : [];
 
                 return `
                     ${renderStaffPreviewBanner()}
                     <div class="flex-1 flex flex-col lilac-canvas overflow-hidden">
+                        <!-- Bahagian Atas: Profil Ringkas + Kad Kemajuan & Sambung Belajar -->
                         <div class="px-5 pt-4 pb-4 space-y-3 shrink-0">
                             <div class="flex items-center justify-between">
                                 <div class="flex items-center gap-2.5">
-                                    <div class="w-10 h-10 rounded-full bg-white flex items-center justify-center text-xl shadow-2xs">
+                                    <div class="w-11 h-11 rounded-2xl bg-white flex items-center justify-center text-2xl shadow-2xs">
                                         ${acc.avatar || "👦🏻"}
                                     </div>
                                     <div>
-                                        <div class="font-display text-sm font-extrabold text-[#111114]">
-                                            ${escapeHtml(callName)}
-                                        </div>
                                         <div class="text-[11px] font-bold text-[#111114]/65">
-                                            Tahun ${acc.year} ${escapeHtml(acc.className || "Firdaus")}
+                                            Assalamualaikum 👋
+                                        </div>
+                                        <div class="font-display text-base font-extrabold text-[#111114] leading-tight">
+                                            ${escapeHtml(callName)} • <span class="text-[#6B5CE7]">T${acc.year} ${escapeHtml(acc.className || "Firdaus")}</span>
                                         </div>
                                     </div>
                                 </div>
+
                                 <button type="button" onclick="window.openChangeMentorScreen()"
-                                    class="flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full bg-white/80 text-[#111114] text-[11px] font-extrabold shadow-2xs">
+                                    class="flex items-center gap-1.5 pl-1.5 pr-3 py-1 rounded-full bg-white/85 text-[#111114] text-[11px] font-extrabold shadow-2xs active:scale-95 transition">
                                     <span class="w-6 h-6 rounded-full overflow-hidden inline-block">${renderMentorSvgAvatar(mentor, { sizeClass: "w-6 h-6" })}</span>
                                     <span>${escapeHtml(mentor.name.split(" ")[0])}</span>
                                 </button>
                             </div>
 
-                            <div class="flex items-center gap-2">
-                                ${[
-                                    { id: "all", label: "Semua" },
-                                    { id: "lessons", label: "Subjek" }
-                                ].map(t => `
-                                    <button type="button" onclick="window.setHomeFilterTab('${t.id}')"
-                                        class="px-4 py-1.5 rounded-full text-xs font-extrabold transition ${state.homeFilterTab === t.id ? "bg-[#111114] text-white" : "border border-[#111114]/25 bg-white/40 text-[#111114]"}">
-                                        ${t.label}
-                                    </button>
-                                `).join("")}
-                            </div>
-
-                            <div class="flex items-center justify-between pt-0.5">
-                                <div class="flex items-center gap-2.5">
-                                    <div class="w-9 h-9 rounded-full bg-white flex items-center justify-center text-base shadow-2xs">
-                                        ⚡
-                                    </div>
-                                    <div>
-                                        <div class="text-[10px] font-bold text-[#111114]/65">Bintang XP</div>
-                                        <div class="font-display text-xl font-extrabold text-[#111114] leading-none">
-                                            ${acc.xp || 0}
+                            <!-- Kad Kemajuan Utama & Pintasan 1-Ketik -->
+                            <div class="bg-white/95 rounded-[1.75rem] p-4 shadow-sm space-y-3">
+                                <div class="flex items-center justify-between">
+                                    <div class="flex items-center gap-2.5">
+                                        <span class="w-9 h-9 rounded-2xl bg-[#FEF3C7] flex items-center justify-center text-base">⚡</span>
+                                        <div>
+                                            <div class="text-[10px] font-bold text-slate-400">Bintang XP</div>
+                                            <div class="font-display text-lg font-extrabold text-[#111114] leading-none">${acc.xp || 0} XP</div>
                                         </div>
+                                    </div>
+
+                                    <div class="text-right">
+                                        <div class="text-[10px] font-bold text-slate-400">Pelajaran Selesai</div>
+                                        <div class="font-display text-sm font-extrabold text-[#6B5CE7]">${totalDoneChapters} / ${totalAllChapters} bab (${overallPct}%)</div>
                                     </div>
                                 </div>
-                                <button type="button" onclick="window.navigateTo('leaderboard')"
-                                    class="px-3.5 py-1.5 rounded-full bg-white/80 text-[11px] font-extrabold text-[#111114] border border-[#111114]/15">
-                                    🏆 Carta Tahun ${acc.year}
-                                </button>
-                            </div>
 
-                            <div class="grid grid-cols-4 gap-2.5 pt-1">
-                                ${featuredSubjects.map(item => `
-                                    <button type="button" onclick="window.openSubjectDetail('${escapeHtml(item.subject.name)}')"
-                                        class="flex flex-col items-center group">
-                                        <div class="w-full h-24 rounded-[1.5rem] striped-bar-track p-1 flex flex-col justify-end relative overflow-hidden">
-                                            <div class="w-full rounded-[1.25rem] flex flex-col items-center justify-between py-2 transition-all duration-500"
-                                                style="height: ${item.pct}%; background-color: ${item.theme.fill};">
-                                                <span class="w-2 h-2 rounded-full bg-white/90"></span>
-                                                <span class="w-7 h-7 rounded-full bg-[#111114] text-white text-xs flex items-center justify-center shadow-xs">
-                                                    ${item.subject.icon}
-                                                </span>
+                                <div class="w-full h-2.5 rounded-full bg-[#F1EFFA] overflow-hidden">
+                                    <div class="h-full rounded-full bg-[#6B5CE7] transition-all duration-500" style="width: ${Math.max(6, overallPct)}%"></div>
+                                </div>
+
+                                ${nextRecommended ? `
+                                    <button type="button" onclick="window.openChapterStudy('${escapeOnclickArg(nextRecommended.chapter.id)}')"
+                                        class="w-full p-2.5 pl-3.5 rounded-2xl bg-[#111114] text-white flex items-center justify-between gap-2 active:scale-[0.99] transition">
+                                        <div class="min-w-0 text-left">
+                                            <div class="text-[10px] font-bold text-[#C8E86B]">
+                                                Sambung ${escapeHtml(nextRecommended.subject.name)}
+                                            </div>
+                                            <div class="text-xs font-extrabold truncate">
+                                                ${escapeHtml(nextRecommended.chapter.title)}
                                             </div>
                                         </div>
-                                        <span class="mt-1.5 text-[10px] font-bold text-[#111114]/70 truncate max-w-full">
-                                            ${escapeHtml(item.subject.name.split(" ")[0])}
-                                        </span>
-                                        <span class="font-display text-xs font-extrabold text-[#111114]">
-                                            ${item.done}/${item.total} bab
+                                        <span class="px-3 py-1.5 rounded-xl bg-[#C8E86B] text-[#111114] text-[11px] font-extrabold shrink-0">
+                                            Belajar →
                                         </span>
                                     </button>
-                                `).join("")}
+                                ` : ""}
                             </div>
                         </div>
 
-                        <div class="flex-1 bg-white rounded-t-[2.25rem] px-5 pt-4 pb-3 overflow-y-auto no-scrollbar space-y-4 shadow-inner">
-                            <div class="w-8 h-1 rounded-full bg-slate-200 mx-auto"></div>
+                        <!-- Bekas Bawah: Pilihan Subjek atau Amal Harian -->
+                        <div class="flex-1 bg-white rounded-t-[2.25rem] px-5 pt-4 pb-3 overflow-y-auto no-scrollbar space-y-3.5 shadow-inner">
+                            <div class="flex items-center justify-between gap-2">
+                                <div class="flex gap-1.5 bg-[#F7F6FB] p-1 rounded-full">
+                                    <button type="button" onclick="window.setHomeFilterTab('subjects')"
+                                        class="px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${state.homeFilterTab !== 'amal' ? 'bg-[#111114] text-white' : 'text-slate-500'}">
+                                        📚 Subjek (${subjects.length})
+                                    </button>
+                                    <button type="button" onclick="window.setHomeFilterTab('amal')"
+                                        class="px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${state.homeFilterTab === 'amal' ? 'bg-[#111114] text-white' : 'text-slate-500'}">
+                                        🌙 Amal (${dailyItems.length}/3)
+                                    </button>
+                                </div>
+                                <span class="text-[11px] font-bold text-slate-400">Tahun ${acc.year}</span>
+                            </div>
 
-                            ${state.homeFilterTab === "score" ? `
-                                <div class="space-y-3">
-                                    <div class="flex items-center justify-between">
-                                        <h3 class="font-display text-base font-extrabold text-[#111114]">
-                                            Mutaba'ah Amal Harian (+5 XP)
-                                        </h3>
-                                        <span class="text-xs font-extrabold text-[#6B5CE7]">${dailyItems.length}/3</span>
+                            ${state.homeFilterTab === "amal" ? `
+                                <div class="space-y-2.5 pt-1">
+                                    <div class="text-xs font-bold text-slate-500">
+                                        Tandakan amalan harian anda untuk mengumpul +5 XP setiap satu:
                                     </div>
                                     ${[
                                         { id: "solat", title: "Solat 5 Waktu", desc: "Menunaikan solat fardu tepat pada waktunya" },
@@ -3517,64 +3592,41 @@
                                     }).join("")}
                                 </div>
                             ` : `
-                                <div class="space-y-2.5">
-                                    <div class="flex items-center justify-between">
-                                        <h3 class="font-display text-base font-extrabold text-[#111114]">
-                                            Subjek Tahun ${acc.year} (${subjects.length})
-                                        </h3>
-                                        <span class="text-[11px] font-bold text-slate-400">Ketik subjek</span>
-                                    </div>
-                                    <div class="grid grid-cols-2 gap-2.5">
-                                        ${subjects.map((sub, idx) => {
-                                            const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
-                                            const total = sub.chapters.length;
-                                            const theme = PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length];
-                                            return `
-                                                <button type="button" onclick="window.openSubjectDetail('${escapeHtml(sub.name)}')"
-                                                    class="p-3 rounded-[1.5rem] bg-[#F7F6FB] hover:bg-[#ECE8FA]/60 text-left flex items-center gap-2.5 transition">
-                                                    <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-lg shrink-0"
+                                <div class="grid grid-cols-2 gap-3 pb-2">
+                                    ${subjects.map((sub, idx) => {
+                                        const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
+                                        const total = sub.chapters.length || 1;
+                                        const pct = Math.round((done / total) * 100);
+                                        const theme = PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length];
+                                        const shortName = sub.name.replace(/\s*\(.*?\)\s*/g, "").trim();
+
+                                        return `
+                                            <button type="button" onclick="window.openSubjectDetail('${escapeOnclickArg(sub.name)}')"
+                                                class="p-3.5 rounded-[1.6rem] bg-[#F7F6FB] hover:bg-[#ECE8FA]/60 border border-slate-100 text-left flex flex-col justify-between gap-2.5 active:scale-[0.98] transition">
+                                                <div class="flex items-center justify-between w-full">
+                                                    <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-xl shadow-2xs"
                                                         style="background-color: ${theme.soft};">
                                                         ${sub.icon}
                                                     </span>
-                                                    <div class="min-w-0 flex-1">
-                                                        <div class="text-xs font-extrabold text-[#111114] truncate">
-                                                            ${escapeHtml(sub.name)}
-                                                        </div>
-                                                        <div class="text-[10px] font-bold text-slate-500">
-                                                            ${done}/${total} pelajaran
-                                                        </div>
-                                                    </div>
-                                                </button>
-                                            `;
-                                        }).join("")}
-                                    </div>
-                                </div>
-
-                                <div class="space-y-2.5 pt-1">
-                                    <h3 class="font-display text-sm font-extrabold text-[#111114]">
-                                        Pelajaran Sedia Dipelajari
-                                    </h3>
-                                    ${allChaptersFlat.filter(x => x.unlocked && !x.completed).slice(0, 3).map(item => `
-                                        <button type="button" onclick="window.openChapterStudy('${item.chapter.id}')"
-                                            class="w-full p-3.5 rounded-[1.5rem] bg-[#F7F6FB] border border-slate-100 flex items-center justify-between text-left active:scale-[0.99] transition">
-                                            <div class="flex items-center gap-3 min-w-0">
-                                                <span class="w-10 h-10 rounded-full bg-[#ECE8FA] flex items-center justify-center text-lg shrink-0">
-                                                    ${item.subject.icon}
-                                                </span>
-                                                <div class="min-w-0">
-                                                    <div class="text-[10px] font-extrabold text-[#6B5CE7]">
-                                                        ${escapeHtml(item.subject.name)}
-                                                    </div>
-                                                    <div class="text-xs font-extrabold text-[#111114] truncate">
-                                                        ${escapeHtml(item.chapter.title)}
-                                                    </div>
+                                                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-[#111114]">
+                                                        ${done}/${sub.chapters.length}
+                                                    </span>
                                                 </div>
-                                            </div>
-                                            <span class="px-3 py-1.5 rounded-full bg-[#111114] text-white text-[10px] font-extrabold shrink-0">
-                                                Mula →
-                                            </span>
-                                        </button>
-                                    `).join("")}
+
+                                                <div>
+                                                    <div class="font-display text-xs font-extrabold text-[#111114] leading-snug line-clamp-1">
+                                                        ${escapeHtml(shortName)}
+                                                    </div>
+                                                    ${sub.arabic ? `<div class="font-arabic text-xs text-slate-500 leading-tight">${escapeHtml(sub.arabic)}</div>` : ""}
+                                                </div>
+
+                                                <div class="w-full h-1.5 rounded-full bg-white overflow-hidden">
+                                                    <div class="h-full rounded-full transition-all duration-500"
+                                                        style="width: ${Math.max(8, pct)}%; background-color: ${theme.fill};"></div>
+                                                </div>
+                                            </button>
+                                        `;
+                                    }).join("")}
                                 </div>
                             `}
                         </div>
@@ -3641,7 +3693,7 @@
 
                                     return `
                                         <button type="button"
-                                            onclick="${unlocked ? `window.openChapterStudy('${escapeJsAttr(ch.id)}')` : ""}"
+                                            onclick="${unlocked ? `window.openChapterStudy('${escapeOnclickArg(ch.id)}')` : ""}"
                                             ${!unlocked ? "disabled" : ""}
                                             class="aspect-square p-3.5 rounded-[1.5rem] border text-left flex flex-col justify-between transition ${
                                                 completed
@@ -3831,7 +3883,7 @@
                                         const paired = state.matchingPairs.some(mp => mp.left === p.left);
                                         const active = state.matchingLeftSelected === p.left;
                                         return `
-                                            <button type="button" onclick="window.selectMatchingLeft('${escapeHtml(p.left)}')"
+                                            <button type="button" onclick="window.selectMatchingLeft('${escapeOnclickArg(p.left)}')"
                                                 ${paired ? "disabled" : ""}
                                                 class="w-full p-3 rounded-2xl border-2 text-left text-xs font-bold transition ${
                                                     paired ? "bg-[#F3FAD8] border-[#C8E86B] text-[#111114]"
@@ -3847,7 +3899,7 @@
                                     ${rightItems.map(rText => {
                                         const paired = state.matchingPairs.some(mp => mp.right === rText);
                                         return `
-                                            <button type="button" onclick="window.selectMatchingRight('${escapeHtml(rText)}')"
+                                            <button type="button" onclick="window.selectMatchingRight('${escapeOnclickArg(rText)}')"
                                                 ${paired ? "disabled" : ""}
                                                 class="w-full p-3 rounded-2xl border-2 text-left text-xs font-bold transition ${
                                                     paired ? "bg-[#F3FAD8] border-[#C8E86B] text-[#111114]"
@@ -3877,7 +3929,7 @@
                                     ${items.map(it => {
                                         const chosen = state.orderingSelection.includes(it);
                                         return `
-                                            <button type="button" onclick="window.toggleOrderingItem('${escapeHtml(it)}')"
+                                            <button type="button" onclick="window.toggleOrderingItem('${escapeOnclickArg(it)}')"
                                                 class="w-full p-3 rounded-2xl border text-left text-xs font-bold ${chosen ? "bg-[#ECE8FA] border-[#6B5CE7]" : "bg-white border-slate-200"}">
                                                 ${escapeHtml(it)}
                                             </button>
@@ -3994,14 +4046,14 @@
                                 <div class="w-full max-w-xs p-4 rounded-[1.75rem] bg-white shadow-md space-y-2">
                                     <div class="text-[11px] font-extrabold text-[#6B5CE7]">🔓 Pelajaran Seterusnya Dibuka!</div>
                                     <div class="text-xs font-extrabold text-[#111114]">${escapeHtml(nextCh.title)}</div>
-                                    <button type="button" onclick="window.openChapterStudy('${nextCh.id}')"
+                                    <button type="button" onclick="window.openChapterStudy('${escapeOnclickArg(nextCh.id)}')"
                                         class="w-full py-3 rounded-full bg-[#6B5CE7] text-white font-display text-xs font-extrabold">
                                         Teruskan Pelajaran →
                                     </button>
                                 </div>
                             ` : ""}
 
-                            <button type="button" onclick="window.openSubjectDetail('${escapeHtml(ch.subject)}')"
+                            <button type="button" onclick="window.openSubjectDetail('${escapeOnclickArg(ch.subject)}')"
                                 class="w-full max-w-xs py-3.5 rounded-full bg-[#111114] text-white font-display text-xs font-extrabold">
                                 Kembali ke Senarai Pelajaran
                             </button>
@@ -4014,7 +4066,7 @@
                     <div class="flex-1 flex flex-col bg-white overflow-hidden">
                         <div class="px-4 pt-4 pb-2.5 border-b border-slate-100 shrink-0 space-y-2.5">
                             <div class="flex items-center justify-between gap-2">
-                                <button type="button" onclick="window.openSubjectDetail('${escapeHtml(ch.subject)}')" class="circle-icon-btn bg-white text-[#111114]">
+                                <button type="button" onclick="window.openSubjectDetail('${escapeOnclickArg(ch.subject)}')" class="circle-icon-btn bg-white text-[#111114]">
                                     ←
                                 </button>
                                 <div class="text-center min-w-0 flex-1">
@@ -4094,7 +4146,7 @@
                                     ${(q.correctOrder || []).map(it => {
                                         const chosen = state.reviewOrderingSelection.includes(it);
                                         return `
-                                            <button type="button" onclick="window.toggleReviewOrderingItem('${escapeHtml(it)}')"
+                                            <button type="button" onclick="window.toggleReviewOrderingItem('${escapeOnclickArg(it)}')"
                                                 class="w-full p-3 rounded-2xl border text-left text-xs font-bold ${chosen ? "bg-[#ECE8FA] border-[#6B5CE7]" : "bg-white border-slate-200"}">
                                                 ${escapeHtml(it)}
                                             </button>
@@ -4316,7 +4368,7 @@
                                     ${state.accounts.map(a => {
                                         const isCurrent = a.id === acc.id;
                                         return `
-                                            <button type="button" onclick="window.switchActiveSiblingAccount('${a.id}')"
+                                            <button type="button" onclick="window.switchActiveSiblingAccount('${escapeOnclickArg(a.id)}')"
                                                 class="w-full p-2.5 rounded-2xl border flex items-center justify-between text-left ${isCurrent ? "bg-white border-[#6B5CE7]" : "bg-white/60 border-slate-200"}">
                                                 <div class="flex items-center gap-2.5">
                                                     <span class="text-lg">${a.avatar || "👦🏻"}</span>
@@ -4398,6 +4450,7 @@
                             </div>
                         ` : ""}
 
+                        <!-- Pemilihan Tahun -->
                         <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
                             ${[1, 2, 3, 4, 5].map(y => `
                                 <button type="button" onclick="window.selectEditorYear(${y})"
@@ -4407,37 +4460,56 @@
                             `).join("")}
                         </div>
 
+                        <!-- Pemilihan Subjek & Sunting Tajuk Subjek -->
                         <div class="space-y-2">
                             <div class="flex items-center justify-between">
-                                <span class="text-[11px] font-extrabold text-slate-500">Subjek Tahun ${state.editorYear}</span>
-                                <div class="flex gap-1.5">
-                                    ${currentSub ? `
-                                        <button type="button" onclick="window.openSubjectManagerModal('${escapeHtml(currentSub.name)}')"
-                                            class="px-2.5 py-1 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-[10px] font-extrabold">
-                                            ✏️ Edit Subjek
-                                        </button>
-                                    ` : ""}
-                                    <button type="button" onclick="window.openSubjectManagerModal(null)"
-                                        class="px-2.5 py-1 rounded-full bg-[#111114] text-white text-[10px] font-extrabold">
-                                        + Subjek
-                                    </button>
-                                </div>
+                                <span class="text-[11px] font-extrabold text-slate-500">Pilih Subjek Tahun ${state.editorYear}</span>
+                                <button type="button" onclick="window.openSubjectManagerModal(null)"
+                                    class="px-3 py-1 rounded-full bg-[#111114] text-white text-[10px] font-extrabold">
+                                    + Subjek Baharu
+                                </button>
                             </div>
 
                             <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
-                                ${subjects.map(s => `
-                                    <button type="button" onclick="window.selectEditorSubject('${escapeHtml(s.name)}')"
-                                        class="px-3 py-1.5 rounded-2xl text-xs font-extrabold shrink-0 border ${state.editorSubjectName === s.name ? "bg-[#ECE8FA] border-[#6B5CE7] text-[#111114]" : "bg-white border-slate-200 text-slate-600"}">
-                                        ${s.icon} ${escapeHtml(s.name)}
-                                    </button>
-                                `).join("")}
+                                ${subjects.map(s => {
+                                    const active = currentSub && currentSub.name === s.name;
+                                    return `
+                                        <button type="button" onclick="window.selectEditorSubject('${escapeOnclickArg(s.name)}')"
+                                            class="px-3 py-1.5 rounded-2xl text-xs font-extrabold shrink-0 border transition ${active ? "bg-[#111114] border-[#111114] text-white shadow-2xs" : "bg-white border-slate-200 text-slate-600 hover:border-[#6B5CE7]"}">
+                                            ${s.icon} ${escapeHtml(s.name)}
+                                        </button>
+                                    `;
+                                }).join("")}
                             </div>
+
+                            <!-- Kad Tajuk Subjek Aktif (Boleh diklik terus untuk ubah tajuk subjek) -->
+                            ${currentSub ? `
+                                <button type="button" onclick="window.openSubjectManagerModal('${escapeOnclickArg(currentSub.name)}')"
+                                    class="w-full p-3.5 rounded-2xl bg-[#ECE8FA] border border-[#6B5CE7]/30 flex items-center justify-between gap-3 text-left active:scale-[0.99] transition">
+                                    <div class="flex items-center gap-3 min-w-0">
+                                        <span class="w-10 h-10 rounded-xl bg-white flex items-center justify-center text-xl shrink-0">
+                                            ${currentSub.icon}
+                                        </span>
+                                        <div class="min-w-0">
+                                            <div class="text-[10px] font-extrabold text-[#6B5CE7] uppercase">Tajuk Subjek Aktif (Ketik untuk ubah)</div>
+                                            <div class="font-display text-sm font-extrabold text-[#111114] truncate">
+                                                ${escapeHtml(currentSub.name)}
+                                            </div>
+                                            ${currentSub.arabic ? `<div class="font-arabic text-xs text-slate-600 leading-tight">${escapeHtml(currentSub.arabic)}</div>` : ""}
+                                        </div>
+                                    </div>
+                                    <span class="px-3 py-1.5 rounded-full bg-white text-[#6B5CE7] text-[11px] font-extrabold shrink-0 shadow-2xs">
+                                        ✏️ Ubah
+                                    </span>
+                                </button>
+                            ` : ""}
                         </div>
 
+                        <!-- Senarai Pelajaran dalam Subjek -->
                         <div class="bg-[#F7F6FB] rounded-2xl p-3 space-y-2">
                             <div class="flex items-center justify-between">
                                 <span class="text-[11px] font-extrabold text-[#111114]">
-                                    Pelajaran (${chapters.length})
+                                    Senarai Pelajaran (${chapters.length})
                                 </span>
                                 <button type="button" onclick="window.createNewChapterInSubject()"
                                     class="px-3 py-1 rounded-full bg-[#6B5CE7] text-white text-[10px] font-extrabold">
@@ -4447,22 +4519,41 @@
                             <div class="space-y-1.5 max-h-40 overflow-y-auto no-scrollbar">
                                 ${chapters.map((ch, idx) => {
                                     const active = ch.id === state.editorChapterId;
+                                    const isEditingTitle = state.editingChapterInlineId === ch.id;
                                     return `
                                         <div class="p-2 rounded-xl flex items-center justify-between gap-1.5 ${active ? "bg-white border border-[#6B5CE7]" : "bg-white/60"}">
-                                            <button type="button" onclick="window.selectEditorChapter('${ch.id}')"
-                                                class="text-left text-[11px] font-bold text-[#111114] truncate flex-1">
-                                                ${idx + 1}. ${escapeHtml(ch.title)}
-                                            </button>
-                                            <div class="flex items-center gap-1 shrink-0">
-                                                <button type="button" onclick="window.moveEditorChapter('${ch.id}', -1)"
-                                                    class="w-6 h-6 rounded-lg bg-slate-100 text-[10px] font-bold">↑</button>
-                                                <button type="button" onclick="window.moveEditorChapter('${ch.id}', 1)"
-                                                    class="w-6 h-6 rounded-lg bg-slate-100 text-[10px] font-bold">↓</button>
-                                                <button type="button" onclick="window.requestOrConfirmDeleteChapter('${ch.id}')"
-                                                    class="px-2 h-6 rounded-lg text-[10px] font-extrabold ${state.editorDeleteConfirmId === ch.id ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-600"}">
-                                                    ${state.editorDeleteConfirmId === ch.id ? "Pasti?" : "🗑️"}
+                                            ${isEditingTitle ? `
+                                                <div class="flex items-center gap-1 flex-1 min-w-0">
+                                                    <span class="text-[11px] font-extrabold text-[#6B5CE7] shrink-0">${idx + 1}.</span>
+                                                    <input id="inline-ch-title-input" type="text"
+                                                        value="${escapeHtml(state.editingChapterInlineTitle)}"
+                                                        oninput="state.editingChapterInlineTitle = this.value"
+                                                        onkeydown="if(event.key==='Enter'){ event.preventDefault(); window.saveInlineChapterTitle('${escapeOnclickArg(ch.id)}'); } else if(event.key==='Escape'){ window.cancelInlineChapterTitleEdit(); }"
+                                                        class="flex-1 min-w-0 px-2 py-1 rounded-lg bg-[#F7F6FB] border border-[#6B5CE7] text-[11px] font-bold text-[#111114] focus:outline-none">
+                                                    <button type="button" onclick="window.saveInlineChapterTitle('${escapeOnclickArg(ch.id)}')"
+                                                        class="px-2 h-6 rounded-lg bg-[#111114] text-[#C8E86B] text-[10px] font-extrabold shrink-0">✓</button>
+                                                    <button type="button" onclick="window.cancelInlineChapterTitleEdit()"
+                                                        class="px-1.5 h-6 rounded-lg bg-slate-100 text-slate-500 text-[10px] font-bold shrink-0">✕</button>
+                                                </div>
+                                            ` : `
+                                                <button type="button" onclick="window.selectEditorChapter('${escapeOnclickArg(ch.id)}')"
+                                                    class="text-left text-[11px] font-bold text-[#111114] truncate flex-1">
+                                                    ${idx + 1}. ${escapeHtml(ch.title)}
                                                 </button>
-                                            </div>
+                                                <div class="flex items-center gap-1 shrink-0">
+                                                    <button type="button" onclick="window.startInlineChapterTitleEdit('${escapeOnclickArg(ch.id)}')"
+                                                        title="Ubah tulisan tajuk pelajaran"
+                                                        class="px-2 h-6 rounded-lg bg-[#ECE8FA] text-[#6B5CE7] text-[10px] font-extrabold">✏️</button>
+                                                    <button type="button" onclick="window.moveEditorChapter('${escapeOnclickArg(ch.id)}', -1)"
+                                                        class="w-6 h-6 rounded-lg bg-slate-100 text-[10px] font-bold">↑</button>
+                                                    <button type="button" onclick="window.moveEditorChapter('${escapeOnclickArg(ch.id)}', 1)"
+                                                        class="w-6 h-6 rounded-lg bg-slate-100 text-[10px] font-bold">↓</button>
+                                                    <button type="button" onclick="window.requestOrConfirmDeleteChapter('${escapeOnclickArg(ch.id)}')"
+                                                        class="px-2 h-6 rounded-lg text-[10px] font-extrabold ${state.editorDeleteConfirmId === ch.id ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-600"}">
+                                                        ${state.editorDeleteConfirmId === ch.id ? "Pasti?" : "🗑️"}
+                                                    </button>
+                                                </div>
+                                            `}
                                         </div>
                                     `;
                                 }).join("")}
@@ -4510,18 +4601,27 @@
                                     </div>
                                 ` : state.editorSubTab === "info" ? `
                                     <div class="space-y-2.5">
-                                        <input type="text" value="${escapeHtml(state.editorTitle)}"
-                                            oninput="window.updateEditorField('title', this.value)"
-                                            placeholder="Tajuk Pelajaran"
-                                            class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 text-xs font-bold">
-                                        <input type="text" value="${escapeHtml(state.editorTitleArabic)}"
-                                            oninput="window.updateEditorField('titleArabic', this.value)"
-                                            placeholder="Tajuk Arab"
-                                            class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 font-arabic text-base text-right">
-                                        <textarea rows="2"
-                                            oninput="window.updateEditorField('subtitle', this.value)"
-                                            placeholder="Sinopsis Pelajaran"
-                                            class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 text-xs">${escapeHtml(state.editorSubtitle)}</textarea>
+                                        <div class="space-y-1">
+                                            <label class="text-[10px] font-extrabold text-slate-500 uppercase">Tajuk Pelajaran</label>
+                                            <input type="text" value="${escapeHtml(state.editorTitle)}"
+                                                oninput="window.updateEditorField('title', this.value)"
+                                                placeholder="Tajuk Pelajaran"
+                                                class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 text-xs font-bold">
+                                        </div>
+                                        <div class="space-y-1">
+                                            <label class="text-[10px] font-extrabold text-slate-500 uppercase">Tulisan Arab Pelajaran</label>
+                                            <input type="text" value="${escapeHtml(state.editorTitleArabic)}"
+                                                oninput="window.updateEditorField('titleArabic', this.value)"
+                                                placeholder="Tajuk Arab"
+                                                class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 font-arabic text-base text-right">
+                                        </div>
+                                        <div class="space-y-1">
+                                            <label class="text-[10px] font-extrabold text-slate-500 uppercase">Sinopsis / Ringkasan Pelajaran</label>
+                                            <textarea rows="2"
+                                                oninput="window.updateEditorField('subtitle', this.value)"
+                                                placeholder="Sinopsis Pelajaran"
+                                                class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 text-xs">${escapeHtml(state.editorSubtitle)}</textarea>
+                                        </div>
                                     </div>
                                 ` : state.editorSubTab === "notes" ? `
                                     <div class="space-y-2.5">
@@ -4636,49 +4736,47 @@
                     <div class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
                         <div class="bg-white rounded-[2rem] p-5 w-full max-w-sm space-y-3 shadow-2xl">
                             <h3 class="font-display text-base font-extrabold text-[#111114]">
-                                ${state.subjectEditTargetName ? "Edit Subjek" : `Tambah Subjek Baharu (Tahun ${state.editorYear})`}
+                                ${state.subjectEditTargetName ? "Ubah Tajuk Subjek" : "Tambah Subjek Baharu"} (Tahun ${state.editorYear})
                             </h3>
                             <div class="space-y-1">
-                                <label class="text-[10px] font-bold text-slate-500">Nama Subjek</label>
+                                <label class="text-[10px] font-extrabold text-slate-500 uppercase">Nama Subjek (Bahasa Melayu)</label>
                                 <input type="text" value="${escapeHtml(state.subjectFormName)}"
                                     oninput="window.updateSubjectFormField('name', this.value)"
-                                    placeholder="Contoh: Akidah"
-                                    class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 text-xs font-bold">
+                                    placeholder="Nama Subjek (cth: Akidah)"
+                                    class="w-full px-3.5 py-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 text-xs font-bold">
                             </div>
                             <div class="space-y-1">
-                                <label class="text-[10px] font-bold text-slate-500">Tulisan Arab / Jawi (Pilihan)</label>
+                                <label class="text-[10px] font-extrabold text-slate-500 uppercase">Tulisan Arab Subjek (Pilihan)</label>
                                 <input type="text" value="${escapeHtml(state.subjectFormArabic)}"
                                     oninput="window.updateSubjectFormField('arabic', this.value)"
-                                    placeholder="الْعَقِيدَة"
-                                    class="w-full p-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 font-arabic text-base text-right">
+                                    placeholder="Tulisan Arab (cth: الْعَقِيدَة)"
+                                    class="w-full px-3.5 py-3 rounded-2xl bg-[#F7F6FB] border border-slate-200 font-arabic text-base text-right">
                             </div>
                             <div class="space-y-1">
-                                <label class="text-[10px] font-bold text-slate-500">Pilih Ikon Subjek</label>
+                                <label class="text-[10px] font-extrabold text-slate-500 uppercase">Pilih Ikon Subjek</label>
                                 <div class="flex flex-wrap gap-1.5">
                                     ${icons.map(ic => `
                                         <button type="button" onclick="window.updateSubjectFormField('icon', '${ic}')"
-                                            class="w-9 h-9 rounded-xl text-lg flex items-center justify-center border ${state.subjectFormIcon === ic ? "bg-[#ECE8FA] border-[#6B5CE7]" : "bg-[#F7F6FB] border-slate-200"}">
+                                            class="w-9 h-9 rounded-xl text-base flex items-center justify-center ${state.subjectFormIcon === ic ? "bg-[#111114] text-white" : "bg-[#F7F6FB]"}">
                                             ${ic}
                                         </button>
                                     `).join("")}
                                 </div>
                             </div>
-
                             <div class="flex gap-2 pt-2">
                                 <button type="button" onclick="window.closeSubjectManagerModal()"
-                                    class="flex-1 py-2.5 rounded-full bg-slate-100 text-xs font-extrabold text-slate-600">
+                                    class="flex-1 py-3 rounded-full bg-slate-100 text-xs font-extrabold text-slate-600">
                                     Batal
                                 </button>
                                 <button type="button" onclick="window.saveManagedSubject()"
-                                    class="flex-1 py-2.5 rounded-full bg-[#111114] text-white text-xs font-extrabold">
-                                    Simpan
+                                    class="flex-1 py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold">
+                                    Simpan Subjek
                                 </button>
                             </div>
-
                             ${state.subjectEditTargetName ? `
-                                <button type="button" onclick="window.requestOrConfirmDeleteSubject('${escapeHtml(state.subjectEditTargetName)}')"
+                                <button type="button" onclick="window.requestOrConfirmDeleteSubject('${escapeOnclickArg(state.subjectEditTargetName)}')"
                                     class="w-full py-2.5 rounded-full text-xs font-extrabold ${state.subjectDeleteConfirmName === state.subjectEditTargetName ? "bg-rose-600 text-white" : "bg-rose-50 text-rose-600"}">
-                                    ${state.subjectDeleteConfirmName === state.subjectEditTargetName ? "Ketik Sekali Lagi Untuk Padam Subjek" : "🗑️ Padam Subjek Ini"}
+                                    ${state.subjectDeleteConfirmName === state.subjectEditTargetName ? "Ketik Sekali Lagi untuk Padam Subjek Ini" : "🗑️ Padam Subjek Ini"}
                                 </button>
                             ` : ""}
                         </div>
@@ -4686,21 +4784,21 @@
                 `;
             }
 
-            function renderTeacherScreen() {
+            function renderTeacherStudioScreen() {
                 return `
                     <div class="flex-1 flex flex-col bg-white overflow-hidden">
                         <div class="px-5 pt-4 pb-3 lilac-canvas flex items-center justify-between shrink-0">
                             <div>
-                                <div class="text-[10px] font-extrabold text-[#6B5CE7]">Mod Guru KAFA</div>
-                                <h2 class="font-display text-base font-extrabold text-[#111114]">Bilik Suntingan Sukatan</h2>
+                                <div class="text-[10px] font-extrabold text-[#6B5CE7]">Bilik Suntingan Guru</div>
+                                <h2 class="font-display text-base font-extrabold text-[#111114]">Sukatan KAFA Tahun 1–5</h2>
                             </div>
                             <button type="button" onclick="window.exitStaffStudio()"
-                                class="px-3.5 py-1.5 rounded-full bg-[#111114] text-white text-xs font-extrabold">
+                                class="px-3.5 py-2 rounded-full bg-[#111114] text-white text-xs font-extrabold">
                                 Keluar
                             </button>
                         </div>
 
-                        <div class="flex-1 overflow-y-auto no-scrollbar p-5">
+                        <div class="flex-1 overflow-y-auto no-scrollbar p-4">
                             ${renderSyllabusEditorContent(false)}
                         </div>
                     </div>
@@ -4708,65 +4806,75 @@
                 `;
             }
 
-            function renderAdminScreen() {
+            function renderAdminControlScreen() {
+                const cloudConnected = Boolean(window.__edukafaCloud && window.__edukafaCloud.ready);
+                const cloudConnecting = Boolean(window.__edukafaCloud && window.__edukafaCloud.connecting);
+                const cloudProject = (window.__edukafaCloud && window.__edukafaCloud.appId) || "edukafa-skdbr";
+                const cloudErr = (window.__edukafaCloud && window.__edukafaCloud.lastError) || "";
+                const cloudAuthNote = (window.__edukafaCloud && window.__edukafaCloud.authModeNote) || "";
+
                 const filteredRoster = state.roster.filter(r => {
-                    if (Number(r.year) !== Number(state.rosterFilterYear)) return false;
-                    if (state.rosterFilterClass !== "ALL" && normalizeClassName(r.className) !== state.rosterFilterClass) return false;
-                    return true;
-                }).sort((a, b) => String(a.studentName).localeCompare(String(b.studentName)));
+                    const matchYear = Number(r.year) === Number(state.rosterFilterYear);
+                    const matchClass = state.rosterFilterClass === "ALL" || normalizeClassName(r.className) === state.rosterFilterClass;
+                    return matchYear && matchClass;
+                });
 
                 return `
                     <div class="flex-1 flex flex-col bg-white overflow-hidden">
-                        <div class="px-5 pt-4 pb-3 lilac-canvas space-y-3 shrink-0">
+                        <div class="px-5 pt-4 pb-3 lilac-canvas space-y-2.5 shrink-0">
                             <div class="flex items-center justify-between">
                                 <div>
-                                    <div class="text-[10px] font-extrabold text-[#6B5CE7]">Pentadbir Sekolah</div>
-                                    <h2 class="font-display text-base font-extrabold text-[#111114]">Panel Kawalan Admin</h2>
+                                    <div class="flex items-center gap-1.5">
+                                        <span class="text-[10px] font-extrabold text-[#6B5CE7]">Panel Kawalan Admin</span>
+                                        <span class="px-2 py-0.5 rounded-full text-[9px] font-extrabold ${cloudConnected ? "bg-[#C8E86B] text-[#111114]" : cloudConnecting ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-700"}">
+                                            ${cloudConnected ? "☁️ Awan Aktif" : cloudConnecting ? "⏳ Menyambung..." : "📱 Mod Lokal"}
+                                        </span>
+                                    </div>
+                                    <h2 class="font-display text-base font-extrabold text-[#111114]">Pentadbir Sistem EduKAFA</h2>
                                 </div>
                                 <button type="button" onclick="window.exitStaffStudio()"
-                                    class="px-3.5 py-1.5 rounded-full bg-[#111114] text-white text-xs font-extrabold">
+                                    class="px-3.5 py-2 rounded-full bg-[#111114] text-white text-xs font-extrabold">
                                     Keluar
                                 </button>
                             </div>
 
-                            <div class="grid grid-cols-3 gap-1.5 bg-white/60 p-1 rounded-full">
+                            <div class="grid grid-cols-3 gap-1.5 bg-white/70 p-1 rounded-full">
                                 ${[
                                     { id: "syllabus", label: "📚 Sukatan" },
-                                    { id: "students", label: "👩‍🎓 Murid" },
-                                    { id: "cloud", label: "☁️ Data" }
+                                    { id: "students", label: "🎓 Murid" },
+                                    { id: "cloud", label: "☁️ Data / Awan" }
                                 ].map(t => `
                                     <button type="button" onclick="window.setAdminMainTab('${t.id}')"
-                                        class="py-1.5 rounded-full text-xs font-extrabold transition ${state.adminMainTab === t.id ? "bg-[#111114] text-white" : "text-[#111114]/70"}">
+                                        class="py-1.5 rounded-full text-xs font-extrabold ${state.adminMainTab === t.id ? "bg-[#111114] text-white" : "text-[#111114]/70"}">
                                         ${t.label}
                                     </button>
                                 `).join("")}
                             </div>
                         </div>
 
-                        <div class="flex-1 overflow-y-auto no-scrollbar p-5">
-                            ${state.adminMainTab === "syllabus" ? `
-                                ${renderSyllabusEditorContent(true)}
-                            ` : state.adminMainTab === "students" ? `
+                        <div class="flex-1 overflow-y-auto no-scrollbar p-4">
+                            ${state.adminMainTab === "syllabus" ? renderSyllabusEditorContent(true)
+                            : state.adminMainTab === "students" ? `
                                 <div class="space-y-4">
                                     ${state.copiedCodeToast ? `
-                                        <div class="p-3 rounded-2xl bg-[#F3FAD8] border border-[#C8E86B] text-xs font-extrabold text-[#111114] flex justify-between items-center">
+                                        <div class="p-3 rounded-2xl bg-[#F3FAD8] border border-[#C8E86B] text-[#111114] text-xs font-extrabold flex justify-between items-center">
                                             <span>${escapeHtml(state.copiedCodeToast)}</span>
-                                            <button type="button" onclick="state.copiedCodeToast=''; render();">✕</button>
+                                            <button type="button" onclick="state.copiedCodeToast=''; render();" class="px-2">✕</button>
                                         </div>
                                     ` : ""}
 
+                                    <!-- Daftar Murid Baharu -->
                                     <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] space-y-2.5">
                                         <div class="flex items-center justify-between">
                                             <span class="text-xs font-extrabold text-[#111114]">Daftar Murid & Jana Kod</span>
                                             <button type="button" onclick="window.openBatchStudentModal()"
-                                                class="px-3 py-1 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-[10px] font-extrabold">
-                                                + Daftar Ramai
+                                                class="px-3 py-1 rounded-full bg-[#6B5CE7] text-white text-[10px] font-extrabold">
+                                                + Pukal (Banyak)
                                             </button>
                                         </div>
-                                        <input type="text"
-                                            value="${escapeHtml(state.newStudentName)}"
+                                        <input type="text" value="${escapeHtml(state.newStudentName)}"
                                             oninput="window.updateNewStudentField('name', this.value)"
-                                            placeholder="NAMA PENUH MURID (cth: AHMAD BIN ALI)"
+                                            placeholder="Nama Penuh Murid (cth: AHMAD AMMAR BIN ZUL)"
                                             class="w-full p-3 rounded-2xl bg-white border border-slate-200 text-xs font-bold uppercase">
                                         <div class="grid grid-cols-2 gap-2">
                                             <select onchange="window.updateNewStudentField('year', this.value)"
@@ -4780,22 +4888,23 @@
                                         </div>
                                         <button type="button" onclick="window.registerSingleStudentAdmin()"
                                             class="w-full py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold">
-                                            Jana Kod Murid ✓
+                                            Jana Kod Khas Murid ✓
                                         </button>
                                     </div>
 
+                                    <!-- Tapisan Senarai Murid -->
                                     <div class="space-y-2">
                                         <div class="flex gap-1.5 overflow-x-auto no-scrollbar">
                                             ${[1, 2, 3, 4, 5].map(y => `
                                                 <button type="button" onclick="window.setRosterFilter('year', ${y})"
-                                                    class="px-3 py-1 rounded-full text-[11px] font-extrabold ${state.rosterFilterYear === y ? "bg-[#111114] text-white" : "bg-[#F7F6FB] text-slate-600"}">
-                                                    Tahun ${y}
+                                                    class="px-3 py-1 rounded-full text-xs font-extrabold ${state.rosterFilterYear === y ? "bg-[#111114] text-white" : "bg-[#F7F6FB] text-slate-600"}">
+                                                    T${y}
                                                 </button>
                                             `).join("")}
                                         </div>
                                         <div class="flex gap-1.5">
                                             ${["ALL", ...CLASS_NAMES].map(c => `
-                                                <button type="button" onclick="window.setRosterFilter('class', '${c}')"
+                                                <button type="button" onclick="window.setRosterFilter('class', '${escapeOnclickArg(c)}')"
                                                     class="px-3 py-1 rounded-full text-[11px] font-extrabold ${state.rosterFilterClass === c ? "bg-[#6B5CE7] text-white" : "bg-[#F7F6FB] text-slate-600"}">
                                                     ${c === "ALL" ? "Semua Kelas" : c}
                                                 </button>
@@ -4803,38 +4912,32 @@
                                         </div>
                                     </div>
 
+                                    <!-- Kad Senarai Murid -->
                                     <div class="space-y-2.5">
                                         ${filteredRoster.length === 0 ? `
-                                            <div class="text-center py-6 text-xs text-slate-400">
-                                                Tiada murid berdaftar untuk pilihan ini.
-                                            </div>
-                                        ` : filteredRoster.map(st => `
-                                            <div class="p-3.5 rounded-[1.5rem] bg-[#F7F6FB] border border-slate-100 space-y-2">
+                                            <div class="p-6 text-center text-xs text-slate-400">Tiada rekod murid untuk tapisan ini.</div>
+                                        ` : filteredRoster.map(r => `
+                                            <div class="p-3.5 rounded-[1.5rem] bg-[#F7F6FB] space-y-2">
                                                 <div class="flex items-start justify-between gap-2">
-                                                    <div>
-                                                        <div class="text-xs font-extrabold text-[#111114]">
-                                                            ${getAutoStudentAvatar(st.studentName)} ${escapeHtml(st.studentName)}
-                                                        </div>
-                                                        <div class="text-[11px] font-extrabold text-[#6B5CE7] mt-0.5">
-                                                            Kod: ${escapeHtml(st.code)} • ⚡ ${st.xp || 0} XP
-                                                        </div>
+                                                    <div class="min-w-0">
+                                                        <div class="text-xs font-extrabold text-[#111114] truncate">${escapeHtml(r.studentName)}</div>
+                                                        <div class="text-[11px] font-extrabold text-[#6B5CE7]">Kod: ${escapeHtml(r.code)} • ⚡ ${r.xp || 0} XP</div>
                                                     </div>
-                                                    <select onchange="window.updateStudentRosterClass('${st.code}', this.value)"
-                                                        class="px-2 py-1 rounded-xl bg-white border text-[10px] font-extrabold">
-                                                        ${CLASS_NAMES.map(cn => `<option value="${cn}" ${normalizeClassName(st.className) === cn ? "selected" : ""}>${cn}</option>`).join("")}
+                                                    <select onchange="window.updateStudentRosterClass('${escapeOnclickArg(r.code)}', this.value)"
+                                                        class="px-2 py-1 rounded-xl bg-white border text-[11px] font-bold">
+                                                        ${CLASS_NAMES.map(c => `<option value="${c}" ${normalizeClassName(r.className) === c ? "selected" : ""}>${c}</option>`).join("")}
                                                     </select>
                                                 </div>
-
-                                                <div class="flex flex-wrap gap-1.5 pt-1">
-                                                    <button type="button" onclick="window.copyWhatsappInvite('${st.code}')"
+                                                <div class="flex flex-wrap gap-1.5">
+                                                    <button type="button" onclick="window.copyWhatsappInvite('${escapeOnclickArg(r.code)}')"
                                                         class="px-3 py-1.5 rounded-full bg-[#C8E86B] text-[#111114] text-[10px] font-extrabold">
-                                                        📲 Salin Jemputan WA
+                                                        📋 Salin WhatsApp
                                                     </button>
-                                                    <button type="button" onclick="window.resetStudentDeviceAdmin('${st.code}')"
-                                                        class="px-3 py-1.5 rounded-full bg-white border border-slate-200 text-[#111114] text-[10px] font-extrabold">
+                                                    <button type="button" onclick="window.resetStudentDeviceAdmin('${escapeOnclickArg(r.code)}')"
+                                                        class="px-3 py-1.5 rounded-full bg-white border text-[#111114] text-[10px] font-extrabold">
                                                         🔓 Reset Peranti
                                                     </button>
-                                                    <button type="button" onclick="window.deleteStudentRosterAdmin('${st.code}')"
+                                                    <button type="button" onclick="window.deleteStudentRosterAdmin('${escapeOnclickArg(r.code)}')"
                                                         class="px-3 py-1.5 rounded-full bg-rose-50 text-rose-600 text-[10px] font-extrabold">
                                                         Padam
                                                     </button>
@@ -4845,38 +4948,45 @@
                                 </div>
                             ` : `
                                 <div class="space-y-4">
-                                    <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] space-y-2.5">
-                                        <h3 class="font-display text-sm font-extrabold text-[#111114]">Sandaran & Pemulihan Data Sekolah</h3>
-                                        <p class="text-xs text-slate-500">Simpan salinan semua sukatan pelajaran dan senarai kod murid dalam fail JSON.</p>
-                                        <div class="grid grid-cols-2 gap-2">
-                                            <button type="button" onclick="window.exportBackupJson()"
-                                                class="py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold">
-                                                ⬇️ Eksport JSON
-                                            </button>
-                                            <label class="py-3 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-xs font-extrabold text-center cursor-pointer">
-                                                ⬆️ Import JSON
-                                                <input type="file" accept=".json" onchange="window.importBackupJson(event)" class="hidden">
-                                            </label>
+                                    <div class="p-4 rounded-[1.5rem] ${cloudConnected ? "bg-[#F3FAD8] border border-[#C8E86B]" : "bg-[#F7F6FB] border border-slate-200"} space-y-2.5">
+                                        <div class="flex items-center justify-between">
+                                            <div class="text-xs font-extrabold text-[#111114]">Status Sambungan Awan (Firebase)</div>
+                                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${cloudConnected ? "bg-[#111114] text-[#C8E86B]" : "bg-rose-100 text-rose-700"}">
+                                                ${cloudConnected ? "BERSAMBUNG" : "TERPUTUS"}
+                                            </span>
                                         </div>
+                                        <p class="text-[11px] text-slate-600 leading-relaxed">
+                                            ${cloudConnected
+                                                ? `✅ Awan aktif ke projek <strong>${escapeHtml(cloudProject)}</strong>. ${cloudAuthNote ? `(${escapeHtml(cloudAuthNote)})` : ""} Data murid dan sukatan disinkronisasi secara masa nyata.`
+                                                : `⚠️ Sambungan ke projek <strong>${escapeHtml(cloudProject)}</strong> belum aktif. ${cloudErr ? escapeHtml(cloudErr) : "Tekan butang di bawah untuk menyambung semula."}`}
+                                        </p>
+                                        <textarea rows="3"
+                                            oninput="window.updateCloudConfigInput(this.value)"
+                                            placeholder='(Pilihan) Tampal konfigurasi JSON Firebase baharu di sini jika ingin menukar projek...'
+                                            class="w-full p-2.5 rounded-2xl bg-white border border-slate-200 text-[11px] font-mono">${escapeHtml(state.cloudConfigInput)}</textarea>
+                                        <button type="button" onclick="window.connectFirebaseCloudAdmin()"
+                                            class="w-full py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold shadow-sm">
+                                            ${cloudConnected ? "🔄 Uji & Segarkan Sambungan Firebase" : "☁️ Sambung Sekarang ke Firebase"}
+                                        </button>
                                     </div>
 
                                     <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] space-y-2.5">
-                                        <div class="flex items-center justify-between">
-                                            <h3 class="font-display text-sm font-extrabold text-[#111114]">Penyegerakan Awan Firebase</h3>
-                                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold ${window.__edukafaCloud && window.__edukafaCloud.ready ? "bg-[#C8E86B] text-[#111114]" : "bg-slate-200 text-slate-600"}">
-                                                ${window.__edukafaCloud && window.__edukafaCloud.ready ? "Bersambung" : "Mod Lokal"}
-                                            </span>
-                                        </div>
-                                        <textarea rows="4"
-                                            oninput="window.updateCloudConfigInput(this.value)"
-                                            placeholder='Tampal objek firebaseConfig ({ "apiKey": "...", "projectId": "..." })'
-                                            class="w-full p-3 rounded-2xl bg-white border border-slate-200 text-xs font-mono">${escapeHtml(state.cloudConfigInput)}</textarea>
-                                        <button type="button" onclick="window.connectFirebaseCloudAdmin()"
+                                        <div class="text-xs font-extrabold text-[#111114]">Sandaran & Pemulihan Fail (JSON)</div>
+                                        <button type="button" onclick="window.exportBackupJson()"
                                             class="w-full py-3 rounded-full bg-[#6B5CE7] text-white text-xs font-extrabold">
-                                            Sambung ke Firebase
+                                            ⬇️ Muat Turun Sandaran Lengkap (.json)
                                         </button>
-                                        ${state.cloudStatusMsg ? `<div class="text-xs font-bold text-[#111114]">${escapeHtml(state.cloudStatusMsg)}</div>` : ""}
+                                        <label class="block w-full py-3 rounded-full bg-white border border-slate-200 text-center text-xs font-extrabold text-[#111114] cursor-pointer">
+                                            ⬆️ Muat Naik Fail Sandaran (.json)
+                                            <input type="file" accept=".json" onchange="window.importBackupJson(event)" class="hidden">
+                                        </label>
                                     </div>
+
+                                    ${state.cloudStatusMsg ? `
+                                        <div class="p-3 rounded-2xl bg-[#ECE8FA] text-[#111114] text-xs font-bold">
+                                            ${escapeHtml(state.cloudStatusMsg)}
+                                        </div>
+                                    ` : ""}
                                 </div>
                             `}
                         </div>
@@ -4887,30 +4997,21 @@
                     ${state.showBatchModal ? `
                         <div class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
                             <div class="bg-white rounded-[2rem] p-5 w-full max-w-sm space-y-3 shadow-2xl">
-                                <h3 class="font-display text-base font-extrabold text-[#111114]">Daftar Ramai Murid (Batch)</h3>
+                                <h3 class="font-display text-base font-extrabold text-[#111114]">Daftar Murid Secara Pukal</h3>
                                 <div class="grid grid-cols-2 gap-2">
-                                    <select onchange="window.updateBatchField('year', this.value)"
-                                        class="p-2.5 rounded-2xl bg-[#F7F6FB] border text-xs font-bold">
+                                    <select onchange="window.updateBatchField('year', this.value)" class="p-2.5 rounded-2xl bg-[#F7F6FB] border text-xs font-bold">
                                         ${[1, 2, 3, 4, 5].map(y => `<option value="${y}" ${state.batchStudentYear === y ? "selected" : ""}>Tahun ${y}</option>`).join("")}
                                     </select>
-                                    <select onchange="window.updateBatchField('class', this.value)"
-                                        class="p-2.5 rounded-2xl bg-[#F7F6FB] border text-xs font-bold">
+                                    <select onchange="window.updateBatchField('class', this.value)" class="p-2.5 rounded-2xl bg-[#F7F6FB] border text-xs font-bold">
                                         ${CLASS_NAMES.map(c => `<option value="${c}" ${state.batchStudentClass === c ? "selected" : ""}>Kelas ${c}</option>`).join("")}
                                     </select>
                                 </div>
-                                <textarea rows="5"
-                                    oninput="window.updateBatchField('names', this.value)"
-                                    placeholder="Satu nama murid setiap baris:&#10;MUHAMMAD ADAM BIN ALI&#10;NUR AISYAH BINTI OMAR"
+                                <textarea rows="5" oninput="window.updateBatchField('names', this.value)"
+                                    placeholder="Satu nama penuh setiap baris..."
                                     class="w-full p-3 rounded-2xl bg-[#F7F6FB] border text-xs font-bold uppercase">${escapeHtml(state.batchStudentNames)}</textarea>
                                 <div class="flex gap-2">
-                                    <button type="button" onclick="window.closeBatchStudentModal()"
-                                        class="flex-1 py-2.5 rounded-full bg-slate-100 text-xs font-extrabold text-slate-600">
-                                        Batal
-                                    </button>
-                                    <button type="button" onclick="window.submitBatchStudentAdmin()"
-                                        class="flex-1 py-2.5 rounded-full bg-[#111114] text-white text-xs font-extrabold">
-                                        Jana Semua
-                                    </button>
+                                    <button type="button" onclick="window.closeBatchStudentModal()" class="flex-1 py-3 rounded-full bg-slate-100 text-xs font-extrabold">Batal</button>
+                                    <button type="button" onclick="window.submitBatchStudentAdmin()" class="flex-1 py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold">Jana Semua</button>
                                 </div>
                             </div>
                         </div>
@@ -4919,11 +5020,11 @@
             }
 
             // =================================================================
-            // FUNGSI RENDER UTAMA & INISIALISASI
+            // PENYELARAS RENDER UTAMA & PERMULAAN APLIKASI
             // =================================================================
             function render() {
-                const container = document.getElementById("app");
-                if (!container) return;
+                const root = document.getElementById("app");
+                if (!root) return;
 
                 let html = "";
                 switch (state.screen) {
@@ -4961,16 +5062,16 @@
                         html = renderProfileScreen();
                         break;
                     case "teacher":
-                        html = renderTeacherScreen();
+                        html = renderTeacherStudioScreen();
                         break;
                     case "admin":
-                        html = renderAdminScreen();
+                        html = renderAdminControlScreen();
                         break;
                     default:
                         html = renderWelcomeScreen();
                 }
 
-                container.innerHTML = html;
+                root.innerHTML = html;
             }
 
             window.render = render;
@@ -4978,15 +5079,12 @@
             async function pullActiveYearSyllabusFromCloud() {
                 const acc = getActiveAccount();
                 if (!acc || !window.__edukafaCloud) return;
-                const yr = Number(acc.year) || 3;
-                const cloudYear = await window.__edukafaCloud.fetchSyllabusYearFromCloud(yr);
+                const cloudYear = await window.__edukafaCloud.fetchSyllabusYearFromCloud(acc.year);
                 if (cloudYear && Array.isArray(cloudYear.subjects)) {
-                    const idx = state.courseData.years.findIndex(y => Number(y.year) === yr);
+                    const idx = state.courseData.years.findIndex(y => y.year === Number(acc.year));
                     if (idx >= 0) {
                         state.courseData.years[idx] = cloudYear;
-                        try {
-                            localStorage.setItem(STORAGE_KEY_COURSE, JSON.stringify(state.courseData));
-                        } catch (e) {}
+                        saveCourseData();
                         render();
                     }
                 }
@@ -4994,6 +5092,10 @@
 
             window.__onFirebaseConnected = function () {
                 pullActiveYearSyllabusFromCloud();
+                if (state.screen === "admin" || state.screen === "teacher") {
+                    if (window.__edukafaCloud) window.__edukafaCloud.startAdminRosterListener();
+                }
+                render();
             };
 
             function initApp() {
@@ -5001,29 +5103,26 @@
                 state.courseData = loadCourseData();
                 state.roster = loadRoster();
                 state.accounts = loadAccounts();
+
                 try {
-                    state.activeAccountId = localStorage.getItem(STORAGE_KEY_ACTIVE_ID) || (state.accounts[0] && state.accounts[0].id) || null;
-                } catch (e) {
-                    state.activeAccountId = (state.accounts[0] && state.accounts[0].id) || null;
-                }
+                    const savedActive = localStorage.getItem(STORAGE_KEY_ACTIVE_ID);
+                    if (savedActive && state.accounts.some(a => a.id === savedActive)) {
+                        state.activeAccountId = savedActive;
+                    } else if (state.accounts.length > 0) {
+                        state.activeAccountId = state.accounts[0].id;
+                    }
+                } catch (e) {}
 
                 syncEditorFieldsFromChapter("t3-akidah-1");
                 render();
                 startSplashLoader();
-                pullActiveYearSyllabusFromCloud();
+
+                if (window.__edukafaCloud && window.__edukafaCloud.ready) {
+                    pullActiveYearSyllabusFromCloud();
+                }
             }
 
-            if ("serviceWorker" in navigator) {
-                window.addEventListener("load", function () {
-                    navigator.serviceWorker.register("./sw.js").catch(function () {});
-                });
-            }
-
-            if (document.readyState === "loading") {
-                document.addEventListener("DOMContentLoaded", initApp);
-            } else {
-                initApp();
-            }
+            initApp();
         })();
     </script>
 </body>
