@@ -8,6 +8,9 @@
     <meta name="mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="default">
     <meta name="apple-mobile-web-app-title" content="EduKAFA">
+    <link id="pwa-manifest-link" rel="manifest" href="">
+    <link id="pwa-apple-icon" rel="apple-touch-icon" href="">
+    <link id="pwa-favicon" rel="icon" type="image/svg+xml" href="">
     <title>EduKAFA — Pembelajaran Interaktif Kelas KAFA (Tahun 1–5)</title>
     <!-- Tailwind CSS -->
     <script src="https://cdn.tailwindcss.com"></script>
@@ -137,6 +140,76 @@
             animation: shakeX 0.36s ease-in-out;
         }
     </style>
+    <script>
+        // =================================================================
+        // KONFIGURASI PWA DINAMIK (MANIFES + IKON + SERVICE WORKER)
+        // =================================================================
+        (function setupEduKafaPwa() {
+            const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+                <rect width="512" height="512" rx="115" fill="#6B5CE7"/>
+                <circle cx="256" cy="256" r="196" fill="#C3B8EC" opacity="0.25"/>
+                <path d="M108 292 Q188 268 256 298 Q324 268 404 292 L416 376 Q330 348 256 382 Q182 348 96 376 Z" fill="#2CC7C1"/>
+                <path d="M118 282 Q192 260 256 290 Q320 260 394 282 L404 362 Q324 336 256 368 Q188 336 108 362 Z" fill="#FFFDF7"/>
+                <line x1="256" y1="290" x2="256" y2="368" stroke="#CBD5E1" stroke-width="5"/>
+                <path d="M256 118 C222 146 204 176 204 206 L308 206 C308 176 290 146 256 118 Z" fill="#FDE047"/>
+                <rect x="192" y="206" width="128" height="44" rx="12" fill="#FFFFFF"/>
+                <circle cx="256" cy="104" r="10" fill="#FDE047"/>
+            </svg>`;
+            const iconDataUrl = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svgIcon);
+
+            const favEl = document.getElementById("pwa-favicon");
+            const appleEl = document.getElementById("pwa-apple-icon");
+            if (favEl) favEl.href = iconDataUrl;
+            if (appleEl) appleEl.href = iconDataUrl;
+
+            const manifestObj = {
+                name: "EduKAFA — Pembelajaran Interaktif KAFA",
+                short_name: "EduKAFA",
+                description: "Aplikasi pembelajaran interaktif Kelas Al-Quran & Fardu Ain (Tahun 1–5)",
+                start_url: window.location.href.split("#")[0],
+                scope: "./",
+                display: "standalone",
+                orientation: "portrait",
+                background_color: "#C3B8EC",
+                theme_color: "#6B5CE7",
+                icons: [
+                    { src: iconDataUrl, sizes: "192x192", type: "image/svg+xml", purpose: "any maskable" },
+                    { src: iconDataUrl, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" }
+                ]
+            };
+
+            try {
+                const blob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
+                const manifestUrl = URL.createObjectURL(blob);
+                const linkEl = document.getElementById("pwa-manifest-link");
+                if (linkEl) linkEl.href = manifestUrl;
+            } catch (e) {}
+
+            // Daftar Service Worker ringan supaya Chrome Android mengaktifkan butang "Install App"
+            if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost")) {
+                const swCode = `
+                    const CACHE_NAME = "edukafa-pwa-v5";
+                    self.addEventListener("install", (e) => {
+                        self.skipWaiting();
+                    });
+                    self.addEventListener("activate", (e) => {
+                        e.waitUntil(self.clients.claim());
+                    });
+                    self.addEventListener("fetch", (e) => {
+                        if (e.request.method !== "GET") return;
+                        e.respondWith(
+                            fetch(e.request).catch(() => caches.match(e.request))
+                        );
+                    });
+                `;
+                try {
+                    const swBlob = new Blob([swCode], { type: "application/javascript" });
+                    const swUrl = URL.createObjectURL(swBlob);
+                    navigator.serviceWorker.register(swUrl).catch(() => {});
+                } catch (err) {}
+            }
+        })();
+    </script>
 </head>
 <body>
     <!-- Bekas Utama Aplikasi Mudah Alih -->
@@ -458,6 +531,8 @@
             const STORAGE_KEY_COURSE = "edukafa_course_data_v4";
             const STORAGE_KEY_ROSTER = "edukafa_teacher_roster_v4";
             const STORAGE_KEY_DEVICE = "edukafa_device_uid_v4";
+            const STORAGE_KEY_APP_VERSION = "edukafa_app_build_version";
+            const APP_BUILD_VERSION = "2026.12.03-v5";
 
             const CLASS_NAMES = ["Firdaus", "Ma'wa", "Naim"];
             const DEMO_T3_NAME = "MUHAMMAD DANISH BIN AHMAD";
@@ -584,7 +659,53 @@
 
                 // Sambungan Awan
                 cloudConfigInput: "",
-                cloudStatusMsg: ""
+                cloudStatusMsg: "",
+
+                // Pemasangan PWA (Install App)
+                pwaCanInstall: false,
+                pwaIsInstalled: false,
+                showInstallGuideModal: false
+            };
+
+            let deferredInstallPrompt = null;
+
+            window.addEventListener("beforeinstallprompt", function (e) {
+                e.preventDefault();
+                deferredInstallPrompt = e;
+                state.pwaCanInstall = true;
+                if (typeof window.render === "function") window.render();
+            });
+
+            window.addEventListener("appinstalled", function () {
+                deferredInstallPrompt = null;
+                state.pwaCanInstall = false;
+                state.pwaIsInstalled = true;
+                state.showInstallGuideModal = false;
+                playSoundEffect("complete");
+                if (typeof window.render === "function") window.render();
+            });
+
+            window.triggerInstallPwaApp = async function () {
+                if (deferredInstallPrompt) {
+                    deferredInstallPrompt.prompt();
+                    try {
+                        const choice = await deferredInstallPrompt.userChoice;
+                        if (choice && choice.outcome === "accepted") {
+                            state.pwaCanInstall = false;
+                            state.pwaIsInstalled = true;
+                        }
+                    } catch (e) {}
+                    deferredInstallPrompt = null;
+                    render();
+                } else {
+                    state.showInstallGuideModal = true;
+                    render();
+                }
+            };
+
+            window.closeInstallGuideModal = function () {
+                state.showInstallGuideModal = false;
+                render();
             };
 
             // =================================================================
@@ -1542,6 +1663,12 @@
             function loadCourseData() {
                 const defaultData = buildDefaultCourseData();
                 try {
+                    const savedVer = localStorage.getItem(STORAGE_KEY_APP_VERSION);
+                    if (savedVer !== APP_BUILD_VERSION) {
+                        localStorage.setItem(STORAGE_KEY_APP_VERSION, APP_BUILD_VERSION);
+                        localStorage.removeItem(STORAGE_KEY_COURSE);
+                        return defaultData;
+                    }
                     const raw = localStorage.getItem(STORAGE_KEY_COURSE);
                     if (raw) {
                         const parsed = JSON.parse(raw);
@@ -1575,6 +1702,35 @@
                 } catch (e) {}
                 return defaultData;
             }
+
+            window.forceRefreshLatestAppData = async function () {
+                try {
+                    localStorage.removeItem(STORAGE_KEY_COURSE);
+                    localStorage.removeItem(STORAGE_KEY_ROSTER);
+                    localStorage.setItem(STORAGE_KEY_APP_VERSION, APP_BUILD_VERSION);
+                } catch (e) {}
+
+                state.courseData = buildDefaultCourseData();
+                state.roster = loadRoster();
+                saveCourseData();
+
+                if (window.__edukafaCloud) {
+                    const cfg = state.cloudConfigInput.trim() || window.__CUSTOM_FIREBASE_CONFIG__;
+                    await window.__edukafaCloud.connect(cfg);
+                    await pullActiveYearSyllabusFromCloud();
+                }
+
+                state.cloudStatusMsg = "✅ Aplikasi & sukatan terkini (" + APP_BUILD_VERSION + ") telah dimuat semula!";
+                playSoundEffect("complete");
+                render();
+
+                if ("caches" in window) {
+                    try {
+                        const keys = await caches.keys();
+                        await Promise.all(keys.map(k => caches.delete(k)));
+                    } catch (e) {}
+                }
+            };
 
             function saveCourseData(syncYearNum) {
                 try {
@@ -3188,56 +3344,56 @@
                                 ${renderOnboardingOpenBookSvg()}
                             </div>
                             <div class="space-y-1">
-                                <h1 class="font-display text-3xl font-extrabold text-[#111114] tracking-tight">
-                                    EduKAFA
-                                </h1>
-                                <p class="text-xs font-semibold text-[#111114]/70">
-                                    Pembelajaran Interaktif Kelas KAFA (Tahun 1–5)
-                                </p>
-                            </div>
-                        </div>
-
-                        <div class="pb-6 space-y-2.5 max-w-xs mx-auto w-full">
-                            <div class="w-full h-3 rounded-full bg-white/50 overflow-hidden p-0.5">
-                                <div class="h-full rounded-full bg-[#111114] transition-all duration-300" style="width: ${state.splashProgress}%"></div>
-                            </div>
-                            <div class="text-[11px] font-bold text-[#111114]/70">
-                                Memuatkan Sukatan KAFA... ${state.splashProgress}%
+                            <div class="relative pt-2 space-y-2.5">
+                                <div class="absolute -top-6 left-2 pointer-events-none">
+                                    ${renderRocketAccentSvg()}
+                                </div>
+                                <button type="button" onclick="window.navigateTo('login')"
+                                    class="w-full max-w-[240px] mx-auto py-4 px-8 rounded-full bg-[#111114] text-white font-display text-sm font-extrabold shadow-lg active:scale-95 transition block">
+                                    Mula Belajar 🚀
+                                </button>
+                                ${!state.pwaIsInstalled ? `
+                                    <button type="button" onclick="window.triggerInstallPwaApp()"
+                                        class="w-full max-w-[240px] mx-auto py-2.5 px-5 rounded-full bg-[#ECE8FA] text-[#6B5CE7] font-display text-xs font-extrabold active:scale-95 transition block">
+                                        📲 Pasang App di Telefon
+                                    </button>
+                                ` : ""}
                             </div>
                         </div>
                     </div>
                 `;
             }
 
-            function renderWelcomeScreen() {
+            function renderInstallGuideModal() {
+                if (!state.showInstallGuideModal) return "";
+                const isIos = /iPhone|iPad|iPod/i.test(navigator.userAgent || "");
                 return `
-                    <div class="flex-1 flex flex-col bg-white overflow-hidden">
-                        <div class="h-[46%] lilac-hero relative overflow-hidden rounded-b-[2.5rem]">
-                            ${renderOnboardingOpenBookSvg()}
-                        </div>
-
-                        <div class="flex-1 px-7 pt-6 pb-8 flex flex-col justify-between text-center bg-white">
-                            <div class="space-y-3">
-                                <span class="inline-block px-3.5 py-1 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-[11px] font-extrabold">
-                                    ✨ Kelas Al-Quran & Fardu Ain
-                                </span>
-                                <h1 class="font-display text-[28px] leading-[1.15] font-extrabold text-[#111114] tracking-tight">
-                                    Ilmu KAFA<br>Tanpa Batasan
-                                </h1>
-                                <p class="text-xs sm:text-sm text-slate-500 leading-relaxed max-w-xs mx-auto">
-                                    Terokai nota sembang interaktif bersama Ustaz & Ustazah, kad imbas 3D, dan kuiz pantas mengikut tahap anda.
-                                </p>
+                    <div class="fixed inset-0 bg-black/55 z-50 flex items-center justify-center p-4">
+                        <div class="bg-white rounded-[2rem] p-5 w-full max-w-sm space-y-3.5 shadow-2xl text-left">
+                            <div class="flex items-center justify-between">
+                                <h3 class="font-display text-base font-extrabold text-[#111114]">📲 Pasang App EduKAFA</h3>
+                                <button type="button" onclick="window.closeInstallGuideModal()" class="w-8 h-8 rounded-full bg-slate-100 text-xs font-bold">✕</button>
                             </div>
-
-                            <div class="relative pt-2">
-                                <div class="absolute -top-6 left-2 pointer-events-none">
-                                    ${renderRocketAccentSvg()}
+                            <p class="text-xs text-slate-600 leading-relaxed">
+                                Pasang <strong>EduKAFA</strong> ke skrin utama telefon anda supaya boleh dibuka terus tanpa bar pelayar:
+                            </p>
+                            ${isIos ? `
+                                <div class="p-3.5 rounded-2xl bg-[#F7F6FB] space-y-1.5 text-xs text-[#111114]">
+                                    <div><strong>Langkah 1:</strong> Ketik ikon <strong>Kongsi (Share ⬆️)</strong> di bahagian bawah Safari.</div>
+                                    <div><strong>Langkah 2:</strong> Skrol ke bawah dan pilih <strong>"Add to Home Screen"</strong>.</div>
+                                    <div><strong>Langkah 3:</strong> Ketik <strong>"Add"</strong> di penjuru atas kanan.</div>
                                 </div>
-                                <button type="button" onclick="window.navigateTo('login')"
-                                    class="w-full max-w-[230px] mx-auto py-4 px-8 rounded-full bg-[#111114] text-white font-display text-sm font-extrabold shadow-lg active:scale-95 transition">
-                                    Mula Belajar 🚀
-                                </button>
-                            </div>
+                            ` : `
+                                <div class="p-3.5 rounded-2xl bg-[#F7F6FB] space-y-1.5 text-xs text-[#111114]">
+                                    <div><strong>Langkah 1:</strong> Buka pautan ini menggunakan <strong>Google Chrome</strong>.</div>
+                                    <div><strong>Langkah 2:</strong> Ketik menu <strong>3 titik (⋮)</strong> di penjuru atas kanan Chrome.</div>
+                                    <div><strong>Langkah 3:</strong> Pilih <strong>"Install app"</strong> atau <strong>"Add to Home screen"</strong>.</div>
+                                </div>
+                            `}
+                            <button type="button" onclick="window.closeInstallGuideModal()"
+                                class="w-full py-3 rounded-full bg-[#111114] text-white font-display text-xs font-extrabold">
+                                Faham, Terima Kasih ✓
+                            </button>
                         </div>
                     </div>
                 `;
@@ -4394,6 +4550,30 @@
                                 </button>
                             </div>
 
+                            <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="text-xs font-extrabold text-[#111114]">📲 Pasang Aplikasi di Skrin Utama</div>
+                                    <div class="text-[10px] text-slate-500">
+                                        ${state.pwaIsInstalled ? "Aplikasi sudah dipasang di peranti ini" : "Gunakan EduKAFA seperti aplikasi mudah alih"}
+                                    </div>
+                                </div>
+                                <button type="button" onclick="window.triggerInstallPwaApp()"
+                                    class="px-3.5 py-2 rounded-full bg-[#111114] text-[#C8E86B] text-xs font-extrabold shrink-0">
+                                    ${state.pwaIsInstalled ? "Dipasang ✓" : "Install App"}
+                                </button>
+                            </div>
+
+                            <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] flex items-center justify-between gap-2">
+                                <div>
+                                    <div class="text-xs font-extrabold text-[#111114]">🔄 Versi Aplikasi (${APP_BUILD_VERSION})</div>
+                                    <div class="text-[10px] text-slate-500">Tarik sukatan & kemas kini terbaharu dari awan</div>
+                                </div>
+                                <button type="button" onclick="window.forceRefreshLatestAppData()"
+                                    class="px-3.5 py-2 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-xs font-extrabold shrink-0">
+                                    Segarkan
+                                </button>
+                            </div>
+
                             <button type="button" onclick="window.logoutActiveAccount()"
                                 class="w-full py-3.5 rounded-full bg-rose-50 border border-rose-200 text-rose-700 font-display text-xs font-extrabold">
                                 Log Keluar Akaun
@@ -4968,6 +5148,10 @@
                                             class="w-full py-3 rounded-full bg-[#111114] text-white text-xs font-extrabold shadow-sm">
                                             ${cloudConnected ? "🔄 Uji & Segarkan Sambungan Firebase" : "☁️ Sambung Sekarang ke Firebase"}
                                         </button>
+                                        <button type="button" onclick="window.forceRefreshLatestAppData()"
+                                            class="w-full py-2.5 rounded-full bg-[#ECE8FA] text-[#6B5CE7] text-xs font-extrabold">
+                                            🧹 Buang Cache Lama & Muat Semula Sukatan (${APP_BUILD_VERSION})
+                                        </button>
                                     </div>
 
                                     <div class="p-4 rounded-[1.5rem] bg-[#F7F6FB] space-y-2.5">
@@ -5071,7 +5255,7 @@
                         html = renderWelcomeScreen();
                 }
 
-                root.innerHTML = html;
+                root.innerHTML = html + renderInstallGuideModal();
             }
 
             window.render = render;
@@ -5103,6 +5287,10 @@
                 state.courseData = loadCourseData();
                 state.roster = loadRoster();
                 state.accounts = loadAccounts();
+
+                if (window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) {
+                    state.pwaIsInstalled = true;
+                }
 
                 try {
                     const savedActive = localStorage.getItem(STORAGE_KEY_ACTIVE_ID);
