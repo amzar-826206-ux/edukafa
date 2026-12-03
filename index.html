@@ -578,7 +578,7 @@
                 greetingMentorId: "ustaz-abu",
 
                 // Papan Pemuka Murid
-                homeFilterTab: "subjects", // 'subjects' | 'amal'
+                homeFilterTab: "subjects",
                 selectedSubjectName: "Akidah",
                 selectedChapterId: null,
 
@@ -2010,8 +2010,7 @@
                         streak: 1,
                         lastActiveDate: todayIsoDate(),
                         completedChapters: (rosterMatch && Array.isArray(rosterMatch.completedChapters)) ? rosterMatch.completedChapters : [],
-                        wrongQuizzes: (rosterMatch && Array.isArray(rosterMatch.wrongQuizzes)) ? rosterMatch.wrongQuizzes : [],
-                        dailyAmal: { date: todayIsoDate(), items: [] }
+                        wrongQuizzes: (rosterMatch && Array.isArray(rosterMatch.wrongQuizzes)) ? rosterMatch.wrongQuizzes : []
                     };
                     state.accounts.push(existing);
                 } else {
@@ -2544,26 +2543,6 @@
                 state.reviewOrderingSelection = [];
                 state.reviewChecked = false;
                 state.reviewIsCorrect = false;
-                render();
-            };
-
-            window.toggleDailyAmalItem = function (amalKey) {
-                const acc = getActiveAccount();
-                if (!acc) return;
-                const today = todayIsoDate();
-                if (!acc.dailyAmal || acc.dailyAmal.date !== today) {
-                    acc.dailyAmal = { date: today, items: [] };
-                }
-                const idx = acc.dailyAmal.items.indexOf(amalKey);
-                if (idx >= 0) {
-                    acc.dailyAmal.items.splice(idx, 1);
-                } else {
-                    acc.dailyAmal.items.push(amalKey);
-                    acc.xp = (acc.xp || 0) + 5;
-                    playSoundEffect("correct");
-                }
-                saveAccounts();
-                syncActiveAccountToRoster();
                 render();
             };
 
@@ -3688,8 +3667,6 @@
                 });
 
                 const overallPct = totalAllChapters > 0 ? Math.round((totalDoneChapters / totalAllChapters) * 100) : 0;
-                const today = todayIsoDate();
-                const dailyItems = (acc.dailyAmal && acc.dailyAmal.date === today) ? acc.dailyAmal.items : [];
 
                 return `
                     ${renderStaffPreviewBanner()}
@@ -3758,85 +3735,51 @@
                             </div>
                         </div>
 
-                        <!-- Bekas Bawah: Pilihan Subjek atau Amal Harian -->
+                        <!-- Bekas Bawah: Pilihan Subjek -->
                         <div class="flex-1 bg-white rounded-t-[2.25rem] px-5 pt-4 pb-3 overflow-y-auto no-scrollbar space-y-3.5 shadow-inner">
                             <div class="flex items-center justify-between gap-2">
-                                <div class="flex gap-1.5 bg-[#F7F6FB] p-1 rounded-full">
-                                    <button type="button" onclick="window.setHomeFilterTab('subjects')"
-                                        class="px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${state.homeFilterTab !== 'amal' ? 'bg-[#111114] text-white' : 'text-slate-500'}">
-                                        📚 Subjek (${subjects.length})
-                                    </button>
-                                    <button type="button" onclick="window.setHomeFilterTab('amal')"
-                                        class="px-3.5 py-1.5 rounded-full text-xs font-extrabold transition ${state.homeFilterTab === 'amal' ? 'bg-[#111114] text-white' : 'text-slate-500'}">
-                                        🌙 Amal (${dailyItems.length}/3)
-                                    </button>
-                                </div>
+                                <span class="font-display text-xs font-extrabold text-[#111114]">
+                                    📚 Subjek Pelajaran (${subjects.length})
+                                </span>
                                 <span class="text-[11px] font-bold text-slate-400">Tahun ${acc.year}</span>
                             </div>
 
-                            ${state.homeFilterTab === "amal" ? `
-                                <div class="space-y-2.5 pt-1">
-                                    <div class="text-xs font-bold text-slate-500">
-                                        Tandakan amalan harian anda untuk mengumpul +5 XP setiap satu:
-                                    </div>
-                                    ${[
-                                        { id: "solat", title: "Solat 5 Waktu", desc: "Menunaikan solat fardu tepat pada waktunya" },
-                                        { id: "quran", title: "Baca Al-Quran / Iqra'", desc: "Membaca sekurang-kurangnya satu muka surat" },
-                                        { id: "doa", title: "Doa Ibu Bapa & Guru", desc: "Mendoakan kesejahteraan ibu bapa dan guru" }
-                                    ].map(amal => {
-                                        const checked = dailyItems.includes(amal.id);
-                                        return `
-                                            <button type="button" onclick="window.toggleDailyAmalItem('${amal.id}')"
-                                                class="w-full p-3.5 rounded-[1.5rem] border text-left flex items-center justify-between transition ${checked ? "bg-[#F3FAD8] border-[#C8E86B]" : "bg-[#F7F6FB] border-slate-100"}">
-                                                <div>
-                                                    <div class="text-xs font-extrabold text-[#111114]">${amal.title}</div>
-                                                    <div class="text-[11px] text-slate-500">${amal.desc}</div>
-                                                </div>
-                                                <span class="w-7 h-7 rounded-full flex items-center justify-center text-xs font-extrabold ${checked ? "bg-[#111114] text-white" : "bg-white border border-slate-300 text-transparent"}">
-                                                    ✓
+                            <div class="grid grid-cols-2 gap-3 pb-2">
+                                ${subjects.map((sub, idx) => {
+                                    const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
+                                    const total = sub.chapters.length || 1;
+                                    const pct = Math.round((done / total) * 100);
+                                    const theme = PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length];
+                                    const shortName = sub.name.replace(/\s*\(.*?\)\s*/g, "").trim();
+
+                                    return `
+                                        <button type="button" onclick="window.openSubjectDetail('${escapeOnclickArg(sub.name)}')"
+                                            class="p-3.5 rounded-[1.6rem] bg-[#F7F6FB] hover:bg-[#ECE8FA]/60 border border-slate-100 text-left flex flex-col justify-between gap-2.5 active:scale-[0.98] transition">
+                                            <div class="flex items-center justify-between w-full">
+                                                <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-xl shadow-2xs"
+                                                    style="background-color: ${theme.soft};">
+                                                    ${sub.icon}
                                                 </span>
-                                            </button>
-                                        `;
-                                    }).join("")}
-                                </div>
-                            ` : `
-                                <div class="grid grid-cols-2 gap-3 pb-2">
-                                    ${subjects.map((sub, idx) => {
-                                        const done = sub.chapters.filter(c => isChapterCompleted(acc, c.id)).length;
-                                        const total = sub.chapters.length || 1;
-                                        const pct = Math.round((done / total) * 100);
-                                        const theme = PASTEL_BAR_THEMES[idx % PASTEL_BAR_THEMES.length];
-                                        const shortName = sub.name.replace(/\s*\(.*?\)\s*/g, "").trim();
+                                                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-[#111114]">
+                                                    ${done}/${sub.chapters.length}
+                                                </span>
+                                            </div>
 
-                                        return `
-                                            <button type="button" onclick="window.openSubjectDetail('${escapeOnclickArg(sub.name)}')"
-                                                class="p-3.5 rounded-[1.6rem] bg-[#F7F6FB] hover:bg-[#ECE8FA]/60 border border-slate-100 text-left flex flex-col justify-between gap-2.5 active:scale-[0.98] transition">
-                                                <div class="flex items-center justify-between w-full">
-                                                    <span class="w-10 h-10 rounded-2xl flex items-center justify-center text-xl shadow-2xs"
-                                                        style="background-color: ${theme.soft};">
-                                                        ${sub.icon}
-                                                    </span>
-                                                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-white text-[#111114]">
-                                                        ${done}/${sub.chapters.length}
-                                                    </span>
+                                            <div>
+                                                <div class="font-display text-xs font-extrabold text-[#111114] leading-snug line-clamp-1">
+                                                    ${escapeHtml(shortName)}
                                                 </div>
+                                                ${sub.arabic ? `<div class="font-arabic text-xs text-slate-500 leading-tight">${escapeHtml(sub.arabic)}</div>` : ""}
+                                            </div>
 
-                                                <div>
-                                                    <div class="font-display text-xs font-extrabold text-[#111114] leading-snug line-clamp-1">
-                                                        ${escapeHtml(shortName)}
-                                                    </div>
-                                                    ${sub.arabic ? `<div class="font-arabic text-xs text-slate-500 leading-tight">${escapeHtml(sub.arabic)}</div>` : ""}
-                                                </div>
-
-                                                <div class="w-full h-1.5 rounded-full bg-white overflow-hidden">
-                                                    <div class="h-full rounded-full transition-all duration-500"
-                                                        style="width: ${Math.max(8, pct)}%; background-color: ${theme.fill};"></div>
-                                                </div>
-                                            </button>
-                                        `;
-                                    }).join("")}
-                                </div>
-                            `}
+                                            <div class="w-full h-1.5 rounded-full bg-white overflow-hidden">
+                                                <div class="h-full rounded-full transition-all duration-500"
+                                                    style="width: ${Math.max(8, pct)}%; background-color: ${theme.fill};"></div>
+                                            </div>
+                                        </button>
+                                    `;
+                                }).join("")}
+                            </div>
                         </div>
                     </div>
                     ${renderBottomNav("home")}
